@@ -575,8 +575,35 @@ class Checks
         Check(s.op == "run" && s.arg == "Get-Process | Sort-Object WS", "command with pipes parsed");
         s = Planner.ParseLines("click|500|20|Delete|c");
         Check(s.x == 500 && s.y == 20 && s.risk == "consequential" && s.target == "Delete", "pointer line parsed");
+        s = Planner.ParseLines("draw|house|rect 350 480 600 760; line 320 480 475 300 630 480; circle 800 200 40; curve 100 900 300 880 500 900");
+        s.Place(2.56, 1.44);
+        var box = s.strokes[0];
+        var round = s.strokes[2];
+        Check(s.strokes.Count == 4 && box.Length == 5 && box[0] == box[4] && box[0].X == 896 && box[2].Y == 1094 &&
+                  round.Max(p => p.X) - round.Min(p => p.X) == round.Max(p => p.Y) - round.Min(p => p.Y),
+              "drawing parsed, placed on the screen, circles round");
+        s = Planner.ParseLines("click|900|80|Red|r\ndraw|roof|line 320 480 475 300 630 480");
+        Check(s.op == "click" && s.then.Count == 1 && s.then[0].op == "draw", "pick a colour and draw in one answer");
+        s = Planner.ParseLines("drag|100|200|300|400|Volume slider|r");
+        s.Place(2, 1);
+        Check(s.strokes.Count == 1 && s.strokes[0][0].X == 200 && s.strokes[0][1].X == 600 && s.strokes[0][1].Y == 400, "drag parsed");
+        s = Planner.ParseLines("type|Text editor|r|Roses are red,¶Violets are blue.¶");
+        Check(s.arg == "Roses are red,\nViolets are blue.", "text with several lines parsed");
+        var paint = new Step { op = "draw", risk = "routine", target = "house" };
+        paint.arg = "rect 10 10 20 20";
+        paint.Place(1, 1);
+        Check(!Guard.Ask(paint, "Untitled - Paint", new Probe { role = "Pane" }, true) &&
+                  Guard.Ask(new Step { op = "drag", risk = "routine", target = "report.docx" }, "Documents", new Probe { name = "report.docx", role = "ListItem" }, true),
+              "drawing runs directly, dragging a file asks");
+        var write = new Step { op = "type", arg = "The sea is vast" };
+        var page = new Probe { role = "Document", name = "Text editor" };
+        Check(Guard.Intrudes(write, "*README.md - Notepad", page, "open notepad and write a poem") == "README.md" &&
+                  Guard.Intrudes(write, "Untitled - Notepad", page, "open notepad and write a poem") == null &&
+                  Guard.Intrudes(write, "README.md - Notepad", page, "write a poem in the readme") == null &&
+                  Guard.Intrudes(write, "README.md - Notepad", page, "add a poem here") == null,
+              "never writes into an open file the task did not mention");
         int bad = 0;
-        foreach (var t in new[] { "", "click|a|b|c|r", "hack|x", "type|a|r|x\nclick|1|1|a|r", "memo: only" })
+        foreach (var t in new[] { "", "click|a|b|c|r", "hack|x", "type|a|r|x\nclick|1|1|a|r", "memo: only", "draw|x|rect 1 2 3", "draw|x|star 1 2 3 4", "drag|1|2|3|a|r" })
             try
             {
                 Planner.ParseLines(t);
@@ -585,7 +612,7 @@ class Checks
             {
                 bad++;
             }
-        Check(bad == 5, "malformed short answers rejected");
+        Check(bad == 8, "malformed short answers rejected");
         var a = new byte[160 * 96];
         var b = new byte[160 * 96];
         for (int i = 3000; i < 3400; i++)
@@ -652,7 +679,7 @@ class Checks
                 action.risk = "uncertain";
                 Check(Guard.Ask(action, "Test", "Next", true), "review uncertainty");
                 Check(Launcher.Find("powershell") != null && Launcher.Find("powershell").system, "command shells marked for approval");
-                Check(Desktop.Valid("type", "a\nb", 0, 0) == 0 && Desktop.Valid("key", "win r", 0, 0) == 0 &&
+                Check(Desktop.Valid("type", "a\nb", 0, 0) == 1 && Desktop.Valid("type", "a\tb", 0, 0) == 0 && Desktop.Valid("key", "win r", 0, 0) == 0 &&
                           Desktop.Valid("click", "", -1, 0) == 0,
                       "input boundaries");
     }
@@ -752,6 +779,61 @@ class Checks
         var probe = Task.Run(() => Guard.Inspect(step)).GetAwaiter().GetResult();
         log.WriteLine("Taskbar " + start.Current.Name + " → " + probe.name + " · " + probe.role + " in " + watch.ElapsedMilliseconds + " ms");
         Check(probe.name == start.Current.Name && !Guard.Ask(step, "", probe, true), "taskbar button found by name and not questioned");
+    }
+    // Real mouse strokes on a canvas, a real slider drag and text with several lines.
+    static void TestInk()
+    {
+        var paint = Launcher.Find("ms paint");
+        Check(paint != null && paint.target == "mspaint.exe", "ms paint is Paint");
+        var ink = new InkCanvas { Height = 240, Background = System.Windows.Media.Brushes.White };
+        var slider = new Slider { Maximum = 100, Height = 24, IsMoveToPointEnabled = false };
+        var text = new TextBox { Height = 70, AcceptsReturn = true };
+        var stack = new StackPanel();
+        stack.Children.Add(ink);
+        stack.Children.Add(slider);
+        stack.Children.Add(text);
+        var w = new Window { Title = "Aster drawing test", Width = 420, Height = 400, Left = 60, Top = 60, Content = stack, Topmost = true };
+        w.Show();
+        Pump();
+        var h = new WindowInteropHelper(w).Handle;
+        w.Activate();
+        Desktop.SetForegroundWindow(h);
+        Pump();
+        Check(Desktop.GetForegroundWindow() == h, "drawing window focused");
+        var o = ink.PointToScreen(new Point(0, 0));
+        Func<Step, int> run = s =>
+        {
+            Desktop.Arm();
+            var t = Task.Run(() => Desktop.Do(s, h));
+            while (!t.IsCompleted)
+                Pump();
+            Pump();
+            return t.Result;
+        };
+        var house = new Step { op = "draw", arg = "rect 120 110 280 220; line 100 110 200 30 300 110; circle 340 40 20" };
+        house.Place(1, 1);
+        house.strokes = house.strokes.Select(p => p.Select(q => new System.Drawing.Point(q.X + (int)o.X, q.Y + (int)o.Y)).ToArray()).ToList();
+        var watch = Stopwatch.StartNew();
+        int ok = run(house);
+        var bounds = ink.Strokes.Count > 0 ? ink.Strokes[0].GetBounds() : Rect.Empty;
+        log.WriteLine("Ink " + ink.Strokes.Count + " strokes, first " + bounds + " in " + watch.ElapsedMilliseconds + " ms");
+        Check(ok == 1 && ink.Strokes.Count == 3 && Math.Abs(bounds.Left - 120) < 5 && Math.Abs(bounds.Right - 280) < 5 &&
+                  Math.Abs(bounds.Bottom - 220) < 5,
+              "house drawn on a canvas with the real mouse");
+        var a = slider.PointToScreen(new Point(6, 9));
+        var b = slider.PointToScreen(new Point(200, 9));
+        var drag = new Step { op = "drag", x = (int)a.X, y = (int)a.Y, arg = (int)b.X + " " + (int)b.Y };
+        drag.Place(1, 1);
+        ok = run(drag);
+        Check(ok == 1 && slider.Value > 30 && slider.Value < 70, "slider dragged to " + Math.Round(slider.Value));
+        Desktop.Arm();
+        Desktop.Halt();
+        Check(Desktop.Do(house, h) == 0 && ink.Strokes.Count == 3, "stop blocks drawing");
+        text.Focus();
+        Pump();
+        ok = run(new Step { op = "type", arg = "Roses are red,\nViolets are blue." });
+        Check(ok == 1 && text.Text.Replace("\r", "") == "Roses are red,\nViolets are blue.", "text with several lines typed");
+        w.Close();
     }
     static void DesktopParts()
     {
@@ -871,6 +953,20 @@ class Checks
                     win.Title = "changed";
                     Pump();
                     using (var g = new Frame()) Check(!f.Matches(g, cmd), "stale frame blocked");
+                    using (var one = new Frame()) using (var two = new Frame())
+                    {
+                        // A video playing behind the window must not stop the task. A change inside it must.
+                        var key = new Step { op = "key", arg = "enter" };
+                        var hole = one.area;
+                        using (var g = System.Drawing.Graphics.FromImage(two.image))
+                        {
+                            g.ExcludeClip(hole);
+                            g.Clear(System.Drawing.Color.Magenta);
+                        }
+                        bool behind = one.Matches(two, key);
+                        using (var g = System.Drawing.Graphics.FromImage(two.image)) g.Clear(System.Drawing.Color.Magenta);
+                        Check(behind && !one.Matches(two, key), "changes behind the window are ignored, changes in it are not");
+                    }
                 }
                 Check(Desktop.Perform("click", "", (int)p.X, (int)p.Y, h) == 1, "click dispatched");
                 Pump();
@@ -879,6 +975,7 @@ class Checks
                 Pump();
                 Check(!halo.Visible, "border removed");
                 halo.Close();
+                TestInk();
                 Desktop.Halt();
                 win.Close();
     }

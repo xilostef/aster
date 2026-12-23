@@ -86,8 +86,8 @@ partial class Aster
     bool Covers(Step s)
     {
         Bounds r;
-        return s.Pointer && ui.IsVisible && GetWindowRect(self, out r) && s.x >= r.left && s.x < r.right &&
-               s.y >= r.top && s.y < r.bottom;
+        return s.Pointer && ui.IsVisible && GetWindowRect(self, out r) &&
+               s.Area.IntersectsWith(System.Drawing.Rectangle.FromLTRB(r.left, r.top, r.right, r.bottom));
     }
     string Resource(string file)
     {
@@ -151,8 +151,8 @@ partial class Aster
         {
             ui.WindowState = WindowState.Normal;
             normal = new Rect(ui.Left, ui.Top, ui.Width, ui.Height);
-            ui.MinHeight = 228;
-            ui.Height = 252;
+            ui.MinHeight = 340;
+            ui.Height = 372;
             ui.Width = 430;
             ui.Left = area.Right - ui.Width - 20;
             ui.Top = area.Top + 20;

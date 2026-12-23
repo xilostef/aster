@@ -167,6 +167,10 @@ static class Launcher
         if (want.Length < 2)
             return null;
         string alias;
+        // "ms paint" and "microsoft paint" are Paint.
+        var plain = Regex.Replace(want, "^(ms|microsoft) ", "");
+        if (plain != want && aliases.ContainsKey(plain))
+            want = plain;
         if (aliases.TryGetValue(want, out alias))
             return new LaunchApp { name = Title(want), target = alias, system = systemTools.IsMatch(want) };
         Warm().Wait(5000);
@@ -238,7 +242,8 @@ static class Launcher
         var words = Clean(app.name).Split(' ').Where(w => w.Length > 2).ToArray();
         // An app that is already open is brought forward instead of starting a second copy.
         var existing = Windows().FirstOrDefault(w => Matches(w.Value, app, words));
-        if (existing.Key != IntPtr.Zero && !app.target.StartsWith("shell:") && !app.target.StartsWith("ms-"))
+        // Paint always gets a new window, so a picture that is already open is never drawn over.
+        if (existing.Key != IntPtr.Zero && app.target != "mspaint.exe" && !app.target.StartsWith("shell:") && !app.target.StartsWith("ms-"))
         {
             Front(existing.Key);
             return existing.Value;

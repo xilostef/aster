@@ -224,6 +224,24 @@ function start(text, viewOnly = screenOnly)
     input.value = '';
     sizeInput()
 }
+// Compact mode: what Aster actually did, newest at the bottom.
+function mini()
+{
+    const box = $('mini');
+    const shown = (current?.events || []).filter(e => e.label !== 'Aster' && e.label !== 'Output');
+    box.replaceChildren();
+    if (!shown.length)
+        return box.append(node('p', '', 'Executed steps appear here'));
+    for (const e of shown.slice(-40))
+    {
+        const good = [ 'Executed', 'Ran', 'Opened', 'Model ready' ].includes(e.label);
+        const line = node('div', good ? '' : 'warn');
+        line.title = e.label + ': ' + e.msg;
+        line.append(node('span', 'stamp', e.time), node('span', 'what', (good && e.label !== 'Ran' ? '' : e.label + ' · ') + e.msg));
+        box.append(line)
+    }
+    box.scrollTop = box.scrollHeight
+}
 function entry({label, msg, time})
 {
     const answer = label === 'Aster',
@@ -258,6 +276,7 @@ function showTask(task)
     thought = '';
     const entries = $('entries');
     entries.replaceChildren();
+    mini();
     sync();
     if (!task)
         return;
@@ -501,7 +520,8 @@ function drawSettings(page)
                        button('Quit Aster', () => send('quit'), 'secondary danger', 'power'));
         panel.append(actions, node('p', 'hint',
                                    'Logs record timings and errors only. Tasks, typed text, speech and screenshots are never written to disk. Version ' +
-                                       settings.version + '.'));
+                                       settings.version + '.'),
+                     node('p', 'credit', 'Aster by xilostef · github.com/xilostef/aster'));
         send('usage');
         usageTimer = setInterval(() => send('usage'), 2500)
     }
@@ -853,6 +873,7 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
             current.events.shift();
         let near = $('timeline').scrollHeight - $('timeline').scrollTop - $('timeline').clientHeight < 65;
         entry(d);
+        mini();
         if (near)
             $('timeline').scrollTop = $('timeline').scrollHeight;
         break

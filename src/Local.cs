@@ -12,7 +12,14 @@ static class Local
     public static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     // model-folder.txt lets an installed copy reuse an existing model folder without copying 18 GB.
     public static readonly string Folder = ModelFolder();
-    public const string Url = "http://127.0.0.1:18647/v1/chat/completions";
+    // ASTER_PORT lets a development copy run its own model server next to an installed one.
+    static readonly int Port = OwnPort();
+    static int OwnPort()
+    {
+        int port;
+        return int.TryParse(Environment.GetEnvironmentVariable("ASTER_PORT"), out port) && port > 1024 && port < 65536 ? port : 18647;
+    }
+    public static readonly string Url = "http://127.0.0.1:" + Port + "/v1/chat/completions";
     public const string Model = "Qwen3.5-27B";
     public static readonly string Secret = Guid.NewGuid().ToString("N");
     public static int IdleMinutes = 5;
@@ -116,7 +123,7 @@ static class Local
         var watch = Stopwatch.StartNew();
         if (!Running)
         {
-            var args = "-m vision.gguf --mmproj mmproj.gguf --host 127.0.0.1 --port 18647 -a " + Model +
+            var args = "-m vision.gguf --mmproj mmproj.gguf --host 127.0.0.1 --port " + Port + " -a " + Model +
                        " -ngl 99 -c 8192 -np 1 --reasoning off --no-webui --sleep-idle-seconds " +
                        Math.Max(60, IdleMinutes * 60) + " --api-key " + Secret;
             var p = Process.Start(new ProcessStartInfo(Path.Combine(Folder, "llama-server.exe"), args) {
@@ -144,10 +151,10 @@ static class Local
             for (int n = 0; n < 360; n++)
             {
                 if (server.HasExited)
-                    throw new Exception("Local server stopped. Check free GPU memory and port 18647.");
+                    throw new Exception("Local server stopped. Check free GPU memory and port " + Port + ".");
                 try
                 {
-                    using (var r = await client.GetAsync("http://127.0.0.1:18647/v1/models"))
+                    using (var r = await client.GetAsync("http://127.0.0.1:" + Port + "/v1/models"))
                     {
                         if (r.IsSuccessStatusCode && (await r.Content.ReadAsStringAsync()).Contains(Model) &&
                             !server.HasExited)

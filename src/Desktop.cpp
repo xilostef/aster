@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <windows.h>
+#include <mmsystem.h>
 using namespace std;
 #define API extern "C" __declspec(dllexport)
 static atomic<bool> stopped{true};
@@ -174,8 +175,8 @@ API int Valid(const wchar_t *op, const wchar_t *arg, int x, int y)
         return chord(v, m, b);
     }
     if (k == L"type")
-        return !v.empty() && v.size() <= 1000 && none_of(v.begin(), v.end(), [](wchar_t c) {
-            return c < 32 || c == 127 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+        return !v.empty() && v.size() <= 2000 && none_of(v.begin(), v.end(), [](wchar_t c) {
+            return (c < 32 && c != L'\n') || c == 127 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
         });
     if (k == L"scroll" && v != L"up" && v != L"down")
         return false;
@@ -252,12 +253,28 @@ API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target
         return 0;
     if (k == L"type")
     {
+        int sent = 0;
         for (auto c : v)
         {
-            INPUT pair[] = {key(0, c), key(0, c, true)};
-            if (generation != epoch || !ready(target) || !sendBatch(pair, 2))
+            if (generation != epoch || !ready(target))
                 return 0;
-            Sleep(2);
+            if (c == L'\n')
+            {
+                // Shift+Enter starts a new line everywhere and never sends a chat message or submits a form.
+                INPUT line[] = {key(VK_SHIFT), key(VK_RETURN), key(VK_RETURN, 0, true), key(VK_SHIFT, 0, true)};
+                if (!sendBatch(line, 4))
+                    return 0;
+                for (int i = 0; i < 20 && (GetAsyncKeyState(VK_SHIFT) & 0x8000); i++)
+                    Sleep(5);
+                Sleep(10);
+                continue;
+            }
+            INPUT pair[] = {key(0, c), key(0, c, true)};
+            if (!sendBatch(pair, 2))
+                return 0;
+            // Long text goes faster, with regular pauses for the app to keep up.
+            if (v.size() < 80 || ++sent % 4 == 0)
+                Sleep(2);
         }
     }
     else if (k == L"key")
@@ -296,6 +313,67 @@ API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target
         return sendBatch(clicks, k == L"double" ? 4 : 2);
     }
     return 1;
+}
+
+static bool glide(int x, int y)
+{
+    INPUT i = mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    i.mi.dx = (int)((x * 65536LL + 32768) / w);
+    i.mi.dy = (int)((y * 65536LL + 32768) / h);
+    return SendInput(1, &i, sizeof i) == 1;
+}
+// Presses the left button at the first point, follows the path and releases at the last one. The button is always
+// released, also when F8, a focus change or the user's own mouse movement ends the stroke early.
+API int Stroke(const int *xy, int count, int hold, HWND target)
+{
+    auto epoch = generation.load();
+    if (!xy || count < 2 || count > 2000 || !ready(target))
+        return 0;
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    for (int i = 0; i < count; i++)
+        if (xy[2 * i] < 0 || xy[2 * i] >= w || xy[2 * i + 1] < 0 || xy[2 * i + 1] >= h)
+            return 0;
+    timeBeginPeriod(1);
+    int ok = 0;
+    bool down = false;
+    if (glide(xy[0], xy[1]))
+    {
+        Sleep(25);
+        INPUT press = mouse(MOUSEEVENTF_LEFTDOWN);
+        if (generation == epoch && ready(target) && SendInput(1, &press, sizeof press) == 1)
+        {
+            ok = 1;
+            down = true;
+            Sleep(max(15, min(hold, 1000)));
+            for (int i = 1; i < count && ok; i++)
+            {
+                int ax = xy[2 * i - 2], ay = xy[2 * i - 1], bx = xy[2 * i], by = xy[2 * i + 1];
+                int steps = max(1, max(abs(bx - ax), abs(by - ay)) / 10);
+                for (int k = 1; k <= steps && ok; k++)
+                {
+                    int x = ax + (bx - ax) * k / steps, y = ay + (by - ay) * k / steps;
+                    POINT p{};
+                    if (generation != epoch || cancelled() || GetForegroundWindow() != target || !glide(x, y))
+                        ok = 0;
+                    Sleep(2);
+                    if (ok && GetCursorPos(&p) && (abs(p.x - x) > 60 || abs(p.y - y) > 60))
+                        ok = 0;
+                }
+            }
+            Sleep(max(15, min(hold, 1000)));
+        }
+    }
+    if (down)
+    {
+        INPUT up = mouse(MOUSEEVENTF_LEFTUP);
+        SendInput(1, &up, sizeof up);
+        for (int i = 0; i < 20 && (GetAsyncKeyState(VK_LBUTTON) & 0x8000); i++)
+            Sleep(5);
+        Sleep(20);
+    }
+    timeEndPeriod(1);
+    return ok;
 }
 
 // Scan locked 24-bit BGR frames directly. The safety checks sample at the same

@@ -217,6 +217,10 @@ sealed class TaskMemory
             return "Right-clicked" + name;
         case "move":
             return "Pointed at" + name;
+        case "drag":
+            return "Dragged" + name;
+        case "draw":
+            return "Drew “" + Short(s.target, 50) + "”" + (s.strokes == null ? "" : " (" + s.strokes.Count + " shapes)");
         case "scroll":
             return "Scrolled " + s.arg;
         case "type":
@@ -236,7 +240,7 @@ sealed class TaskMemory
         foreach (var pair in new[] { new[] { "Double-clicked", "Double-click" }, new[] { "Right-clicked", "Right-click" },
                                      new[] { "Clicked", "Click" }, new[] { "Pointed at", "Point at" },
                                      new[] { "Scrolled", "Scroll" }, new[] { "Typed", "Type" },
-                                     new[] { "Pressed", "Press" }, new[] { "Opened", "Open" } })
+                                     new[] { "Dragged", "Drag" }, new[] { "Drew", "Draw" }, new[] { "Pressed", "Press" }, new[] { "Opened", "Open" } })
             if (past.StartsWith(pair[0]))
                 return pair[1] + past.Substring(pair[0].Length);
         return past;

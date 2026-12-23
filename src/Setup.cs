@@ -13,8 +13,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Aster setup")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 static class Setup
 {
@@ -22,7 +22,7 @@ static class Setup
     static bool quiet;
     static readonly string[] AppFiles = {
         "Aster.exe", "AsterCore.dll", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll",
-        "WebView2Loader.dll", "NAudio.Core.dll", "NAudio.WinMM.dll", "NAudio-LICENSE.txt", "README.md", "Setup.exe"
+        "WebView2Loader.dll", "NAudio.Core.dll", "NAudio.WinMM.dll", "NAudio-LICENSE.txt", "README.md", "LICENSE", "Setup.exe"
     };
     static readonly string[] SourceFiles = { "voice.py", "ear.py", "Restore-Local.ps1" };
     static readonly string[] Preferences = {
@@ -166,7 +166,7 @@ static class Setup
             var from = Path.Combine(source, name);
             if (File.Exists(from))
                 File.Copy(from, Path.Combine(target, name), true);
-            else if (name != "README.md" && name != "NAudio-LICENSE.txt")
+            else if (name != "README.md" && name != "LICENSE" && name != "NAudio-LICENSE.txt")
                 throw new FileNotFoundException("Missing " + name + " in the setup folder.");
         }
         foreach (var name in SourceFiles)
@@ -234,7 +234,7 @@ static class Setup
             key.SetValue("DisplayName", "Aster");
             key.SetValue("DisplayIcon", exe);
             key.SetValue("Publisher", "Aster");
-            key.SetValue("DisplayVersion", "1.0");
+            key.SetValue("DisplayVersion", "1.1");
             key.SetValue("InstallLocation", target);
             key.SetValue("UninstallString", "\"" + Path.Combine(target, "Setup.exe") + "\" --uninstall");
             key.SetValue("QuietUninstallString", "\"" + Path.Combine(target, "Setup.exe") + "\" --uninstall --quiet");

@@ -1,10 +1,12 @@
 # Aster • Local desktop assistant
 
+**Aster by [xilostef](https://github.com/xilostef/aster).** You may use, change and share it, but every version you share must show this credit clearly: “Based on Aster by xilostef - https://github.com/xilostef/aster”. The exact rules are in [LICENSE](LICENSE).
+
 Aster sees the screen, plans, and operates Windows apps with a local vision model. Voice input, speech and screen analysis all run on this PC.
 
 ## Install
 
-Run **Aster-Setup-1.0.exe** from the release, or **Setup.exe** from a build folder. It installs for the current user into `%LOCALAPPDATA%\Programs\Aster`, without administrator rights. It adds a Start menu entry and an Apps & features entry, and keeps your microphone, wake and approval preferences. Setup copies no models: it writes `model-folder.txt` pointing at the existing `Local` folder (about 20 GB). Uninstall from Apps & features, or run `Setup.exe --uninstall` in the install folder. The model folder is kept. Setup options: `--target <folder>`, `--no-register` and `--quiet`. The interface requires the Microsoft Edge WebView2 Runtime.
+Run **Aster-Setup-1.1.exe** from the release, or **Setup.exe** from a build folder. It installs for the current user into `%LOCALAPPDATA%\Programs\Aster`, without administrator rights. It adds a Start menu entry and an Apps & features entry, and keeps your microphone, wake and approval preferences. Setup copies no models: it writes `model-folder.txt` pointing at the existing `Local` folder (about 20 GB). Uninstall from Apps & features, or run `Setup.exe --uninstall` in the install folder. The model folder is kept. Setup options: `--target <folder>`, `--no-register` and `--quiet`. The interface requires the Microsoft Edge WebView2 Runtime.
 
 Closing the window hides Aster to the notification area, where it keeps listening for the wake phrase. Quit from the tray menu or Settings → System. Turn off **Keep running in the tray** under Settings → Control to exit on close. **Start with Windows** in the same tab or the tray menu starts Aster hidden at sign-in. A crash writes `logs\crash.txt`. Aster restarts itself once and shows what happened.
 
@@ -15,6 +17,12 @@ Closing the window hides Aster to the notification area, where it keeps listenin
 - The upper-right icons switch between a compact panel and the full window, pin the window, minimize, maximize and close. While Aster works, Pause holds further actions at a step boundary. Resume checks current conditions. F8 immediately cancels pending work. Already sent input cannot be recalled.
 - The left rail starts a task, opens session history, recalls saved commands, lists shortcuts and opens settings. Ctrl+N, Ctrl+H, Ctrl+Shift+Space and Ctrl+, are available in the workspace.
 - Up to 30 recent tasks and 110 events per task stay in session memory. Save a command with the star to keep it across launches. Saved commands are plain text in commands.json. Avoid saving sensitive text. Remove saved commands individually in the star tab. Preferences are in preferences.json. The .webview directory is a local browser profile. The UI uses embedded assets and has no external scripts.
+
+## Drawing, dragging and writing
+
+Ask for a picture (“open Paint and draw a house”) and Aster draws lines, boxes, circles and curves with the selected tool. It can also drag sliders, selections and objects inside a window, and type text of several lines. New lines are sent as Shift+Enter, so they never send a chat message. Dragging a file or list entry asks first. F8, or moving the mouse yourself, ends a stroke at once.
+
+The compact panel shows the executed steps in a small box under the composer.
 
 ## Long tasks
 
@@ -117,7 +125,7 @@ To replace the installed local model, supply a trusted local or hosted **vision-
 
 * Treat the entire primary display, including notifications, as shared for a vision task. Hide private material first. There is no automatic redaction. The selected provider controls retention. Aster keeps its UI log in memory and does not save recordings or screenshots. F8 cannot recall data already sent.
 * Screen content may contain malicious instructions. The model is asked to ignore them. Always verify the actual action, text, target and likely effect. Never delegate credentials, security prompts, financial transactions, shell commands or sensitive submissions. Approving a click or Enter can commit an operation. Input checks reduce accidental actions but cannot guarantee the right target, especially when a page moves or a popup appears.
-* Use a single primary monitor and ordinary unelevated apps. Protected content, elevated windows, full-screen games, rapidly changing interfaces, unusual scaling and small controls may fail. Keep Aster open to listen for the wake word. Unrestricted scripting and drag-and-drop are not supported. Speech accuracy depends on the microphone and installed recognizer. If a request was misheard, cancel and type it.
+* Use a single primary monitor and ordinary unelevated apps. Protected content, elevated windows, full-screen games, rapidly changing interfaces, unusual scaling and small controls may fail. Keep Aster open to listen for the wake word. Unrestricted scripting is not supported. Dragging works within one window. Speech accuracy depends on the microphone and installed recognizer. If a request was misheard, cancel and type it.
 * HTTP errors usually indicate an incorrect endpoint, key or model. Invalid output requires a compatible multimodal model. Refocus the target and release modifiers if input is blocked. Blank audio or missing voices may require an installed speech pack or working default playback device.
 
 ## Build and verification

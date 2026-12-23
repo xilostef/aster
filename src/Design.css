@@ -161,3 +161,6 @@ nav .nav:hover{color:#ecebf3}
 .code{font:12.5px/1.5 'Cascadia Mono',Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .content.code{max-height:320px;overflow:auto;padding:10px 12px;margin-top:6px;border:1px solid var(--line);border-radius:10px;background:#131317;user-select:text}
 .facts dd.code{max-height:220px;overflow:auto;color:#e7ddff}
+#mini{display:none}.compact #mini{display:block;height:92px;margin-top:8px;padding:7px 10px;overflow-y:auto;background:#ffffff06;border:1px solid var(--line);border-radius:10px;font-size:12px;line-height:19px;color:#c9c7d3;user-select:text}
+#mini div{display:flex;gap:8px}#mini .what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#mini .stamp{flex:none;color:#85838f}#mini .warn .what{color:#e5c07b}#mini p{margin:0;color:#85838f}
+.credit{margin:14px 0 0;font-size:13px;font-weight:600;color:#cebfed;user-select:text}

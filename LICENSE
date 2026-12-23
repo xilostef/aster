@@ -1,0 +1,71 @@
+Aster License 1.0 (credit required)
+
+Copyright (c) 2026 xilostef
+Original project: https://github.com/xilostef/aster
+
+In short: you may use, change, share and sell this software, but everyone who
+sees your version must be able to see clearly that it is based on Aster by
+xilostef. The terms below are what counts.
+
+1. Permission
+
+Anyone who receives a copy of this software and its files (the "Software") may
+use, copy, modify, merge, publish, distribute, sublicense and sell copies of
+it, free of charge, as long as all conditions below are met. Running the
+Software for yourself, unmodified or modified, does not require credit.
+
+2. Credit
+
+If you distribute the Software, or anything that contains or is derived from a
+substantial part of it (a "Derived Work"), or let others use a Derived Work
+over a network, you must credit the author with this text:
+
+    Based on Aster by xilostef - https://github.com/xilostef/aster
+
+An unmodified copy may say "Aster by xilostef" instead of "Based on Aster by
+xilostef". The credit must appear in all of these places that exist:
+
+  a) near the top of the README or other main documentation;
+  b) on every page where you offer the Derived Work, such as a repository,
+     website, store listing or release page, in the main description;
+  c) in the program itself, on the main window, the start screen, or an About
+     or Settings page that users can open directly from the main window.
+
+The credit must be in plain, readable text, at least as large as the normal
+text around it. The link must be clickable where the medium allows it. It must
+not be hidden, for example behind collapsed sections, in source comments only,
+in a list of dependencies only, or in a colour that is hard to read.
+
+3. Honesty
+
+You must not remove or obscure the author's existing credit, claim or suggest
+that you created the original Software, or suggest that the author endorses
+you or your Derived Work. If you changed the Software, say so next to the
+credit.
+
+4. Passing it on
+
+Every copy of the Software and every Derived Work must include this complete
+license text. Anyone who receives the original Software or a part of it from
+you must also follow sections 2, 3 and 4 for that part.
+
+5. Ending of rights
+
+If you break these terms, your rights under this license end. They return if
+you fix the problem within 30 days after you first learn of it.
+
+6. Third-party parts
+
+Libraries, models, voices and other components made by others are not covered
+by this license. They keep their own licenses, some of which are included with
+the Software.
+
+7. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

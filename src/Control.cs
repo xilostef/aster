@@ -41,6 +41,19 @@ static class Guard
     {
         return Inspect(s, false).name;
     }
+    // Writing into an open file that the task never mentioned, for example an old tab that Notepad brought back.
+    static readonly Regex file = new Regex(@"^\*?\s*(?<name>[^\\/|]+\.[A-Za-z0-9]{1,8})\b.* [-–—] ");
+    static readonly Regex current = new Regex(@"\b(this|that|these|current|open file|here|continue|add|append|insert|edit|change|replace|fix|rewrite)\b",
+                                              RegexOptions.IgnoreCase);
+    public static string Intrudes(Step s, string title, Probe probe, string goal)
+    {
+        var m = file.Match(title ?? "");
+        if (s.op != "type" || probe.role != "Document" || !m.Success || current.IsMatch(goal ?? ""))
+            return null;
+        var name = m.Groups["name"].Value.Trim();
+        var stem = name.Substring(0, name.LastIndexOf('.'));
+        return (goal ?? "").IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0 ? null : name;
+    }
     public static Probe Inspect(Step s, bool deep = true)
     {
         var probe = Read(s, deep);
@@ -235,6 +248,9 @@ static class Guard
         if (s.op == "scroll" || s.op == "move")
             return false;
         if (system.IsMatch(title ?? ""))
+            return true;
+        // Dropping a file or list entry can move it somewhere else.
+        if (s.op == "drag" && Regex.IsMatch(probe.role ?? "", "^(ListItem|TreeItem|DataItem)$"))
             return true;
         bool commits = s.op == "type" || s.Pointer || (s.op == "key" && (s.arg == "enter" || s.arg == "space"));
         if (commits && payments.IsMatch(title ?? ""))

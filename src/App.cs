@@ -14,8 +14,8 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 [assembly: System.Reflection.AssemblyTitle("Aster")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 partial class Aster
 {
@@ -51,7 +51,7 @@ partial class Aster
     {
         if (closing)
             return;
-        bool enabled = prefs.wake;
+        bool enabled = prefs.wake && workflow == null;
         // "Hey Aster" has no trained wake model, so it needs Whisper. Windows speech is the fallback.
         bool modern = Ear.Available && (Whisper.Available || prefs.jarvis);
         bool armed = !inSpeech && DateTime.Now >= resume && !capturing && approval == null;
@@ -185,7 +185,8 @@ partial class Aster
         try
         {
             bool first;
-            instance = new Mutex(true, @"Local\Aster.Desktop.028e3cb0-969c-4ecc-b49f-e44fcf57d950", out first);
+            // Workflow runs are a developer tool and may run next to the installed app.
+            instance = new Mutex(true, @"Local\Aster.Desktop.028e3cb0-969c-4ecc-b49f-e44fcf57d950" + (workflow != null ? ".workflow" : ""), out first);
             if (!first && recovered)
                 try
                 {
@@ -248,7 +249,7 @@ partial class Aster
     }
     static string BuildDate()
     {
-        return "1.0 · " + File.GetLastWriteTime(System.Reflection.Assembly.GetExecutingAssembly().Location).ToString("yyyy.MM.dd");
+        return "1.1 · " + File.GetLastWriteTime(System.Reflection.Assembly.GetExecutingAssembly().Location).ToString("yyyy.MM.dd");
     }
     int recoveries;
     DateTime lastRecovery;
@@ -391,7 +392,7 @@ partial class Aster
     }
     async Task Speak(string text)
     {
-        if (prefs.talk && prefs.voice != null)
+        if (prefs.talk && prefs.voice != null && workflow == null)
         {
             var sequence = ++speaking;
             inSpeech = true;
@@ -615,6 +616,7 @@ partial class Aster
         captureExcluded = SetWindowDisplayAffinity(self, 0x11);
         ui.Topmost = true;
         int blocked = 0;
+        bool nudged = false;
         while (true)
         {
             await Gate(ct);
@@ -788,6 +790,35 @@ partial class Aster
                     ct.ThrowIfCancellationRequested();
                 }
                 string target = probe.name;
+                var intruded = remote ? Guard.Intrudes(step, frame.title, probe, goal) : null;
+                if (intruded != null && !nudged)
+                {
+                    nudged = true;
+                    queue.Clear();
+                    Show();
+                    Log("Skipped", "“" + intruded + "” is already open here. Starting a new document instead.");
+                    memory.Failure("This window shows the existing file " + intruded + ", which the goal does not mention. " +
+                                   "Press ctrl+n for a new document, then type.");
+                    continue;
+                }
+                if (step.strokes != null)
+                {
+                    Bounds edge;
+                    string wrong = !GetWindowRect(frame.window, out edge) ||
+                                           !System.Drawing.Rectangle.FromLTRB(edge.left, edge.top, edge.right, edge.bottom).Contains(step.Area)
+                                       ? "Some points are outside the active window. Keep every point inside its canvas."
+                                   : step.op == "draw" && Regex.IsMatch(probe.role, "^(Button|SplitButton|MenuItem|TabItem|ListItem|Hyperlink|Edit|CheckBox|RadioButton|ComboBox|TitleBar|MenuBar|ToolBar)$")
+                                       ? "The drawing starts on the control “" + target + "”, not on the canvas. Use points inside the blank canvas."
+                                       : null;
+                    if (wrong != null)
+                    {
+                        queue.Clear();
+                        Show();
+                        Log("Rejected", wrong);
+                        memory.Failure(wrong);
+                        continue;
+                    }
+                }
                 if (paused)
                 {
                     Show();
@@ -795,7 +826,7 @@ partial class Aster
                     continue;
                 }
 
-                bool review = prefs.strict || Guard.Ask(step, frame.title, probe, remote, true, goal);
+                bool review = prefs.strict || intruded != null || Guard.Ask(step, frame.title, probe, remote, true, goal);
                 if (review)
                 {
                     Diag.Write("Approval", step.op + " · model risk " + step.risk + " · control " +
@@ -824,7 +855,8 @@ partial class Aster
                 using (var now = new Frame())
                 {
                     // A keyboard follow-up goes to the focused control, so only the window and control must match.
-                    if ((following ? now.window != frame.window : !frame.Matches(now, step)) ||
+                    // Starting an app does not depend on what is on the screen.
+                    if ((app != null ? false : following ? now.window != frame.window : !frame.Matches(now, step)) ||
                         (target != "" && await Task.Run(() => Guard.Target(step), ct) != target))
                     {
                         queue.Clear();
@@ -849,8 +881,7 @@ partial class Aster
                 var before = Frame.Quick();
                 var ignore = Frame.Moving(still, before);
                 int ok = app != null ? (await Launcher.Open(app, ct) != null ? 1 : 1)
-                                     : await Task.Run(() => Desktop.Perform(step.op, step.arg, step.x, step.y,
-                                                                            frame.window), ct);
+                                     : await Task.Run(() => Desktop.Do(step, frame.window), ct);
                 ct.ThrowIfCancellationRequested();
                 if (ok == 0)
                 {
@@ -885,12 +916,15 @@ partial class Aster
                 }
                 else
                     changed = await Settle(before, slow ? 3500 : 1800, ct, ignore);
+                // Thin lines change few of the sampled cells, so any difference counts for a drawing.
+                if (step.op == "draw" && !changed)
+                    changed = Frame.Difference(before, Frame.Quick(), ignore) > 0;
                 var front = Desktop.GetForegroundWindow();
                 // Opening an app is expected to change the window. Anything else that does ends the sequence.
                 if (step.op != "open" && front != frame.window)
                     queue.Clear();
                 expected = front;
-                memory.Record(TaskMemory.Verb(step, string.IsNullOrWhiteSpace(target) ? step.target : target),
+                memory.Record(TaskMemory.Verb(step, string.IsNullOrWhiteSpace(target) || step.op == "draw" ? step.target : target),
                               frame.title, changed);
                 if (!changed)
                     memory.Tried(attempt);
