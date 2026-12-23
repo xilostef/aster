@@ -49,6 +49,14 @@ sealed class TaskMemory
     public int Observations { get; private set; }
     public int Compactions { get; private set; }
     public int Actions { get; private set; }
+    // What the user asked just before, so "make it red" and "now save it" have something to refer to.
+    public string Before = "";
+    public static string Earlier(IEnumerable<string[]> past)
+    {
+        var lines = past.Select(p => "- “" + Short(p[0], 160) + "” → " + Short(p[1], 160)).ToArray();
+        return lines.Length == 0 ? "" : "Earlier requests, already finished, newest last. Use them only to understand words such as it, that, " +
+                                        "again or also in the goal. Do not redo them:\n" + string.Join("\n", lines);
+    }
     public bool NeedsPlan
     {
         get {
@@ -91,6 +99,8 @@ sealed class TaskMemory
     {
         get {
             var lines = new List<string>();
+            if (Before != "")
+                lines.Add(Before);
             lines.Add("Observation " + Observations + ". " + Actions + " actions sent." +
                       (archived > 0 ? " " + archived + " older actions summarized." : ""));
             if (Plan != null)

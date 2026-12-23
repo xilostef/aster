@@ -93,9 +93,9 @@ for (let i = 0; i < 10; i++)
 }
 let settings, draft, current, running = false, paused = false, modal = '', reviewId, saved = [], tasks = [], timer,
                               returnFocus, lastState = 'Ready', compact = false;
-let screenOnly = false, speech = false, plan = null, thought = '', listening = false, warmed = 0, usageTimer;
+let screenOnly = false, speech = false, plan = null, thought = '', listening = false, warmed = 0, usageTimer, update = null;
 const input = $('input'), panel = $('panel'), popup = $('popup'), foot = $('dialogFoot');
-function toast(text, kind = 'info')
+function toast(text, kind = 'info', stay = false)
 {
     clearTimeout(timer);
     const n = $('notice');
@@ -106,7 +106,7 @@ function toast(text, kind = 'info')
     timer = setTimeout(() => {
         n.classList.add('leave');
         timer = setTimeout(() => n.hidden = true, 220)
-    }, kind === 'error' ? 7000 : 3800)
+    }, stay ? 60000 : kind === 'error' ? 7000 : 3800)
 }
 function sync()
 {
@@ -164,11 +164,50 @@ function sync()
         if (compact && !running && !speech && !current)
             $('state').textContent = settings.prefs.wake ? 'Say ' + phrase + ' or type a task' : 'Ready for a task';
     }
+    drawVersion();
     document.querySelectorAll('nav .nav').forEach(b => b.classList.toggle('on', !!modal && b.dataset.cmd === modal));
     drawPlan();
     $('activity').textContent = current?.outcome || 'Current task';
     $('taskTitle').textContent = current?.goal || 'Listening…';
     $('taskTitle').title = current?.goal || '';
+}
+// The version is always visible. It turns into an update button when GitHub has a newer release.
+function drawVersion()
+{
+    const b = $('version'), ready = update && [ 'available', 'downloading', 'installing' ].includes(update.state);
+    b.textContent = !ready                         ? 'v' + (settings?.number || update?.current || '')
+                    : update.state === 'available' ? 'Update to ' + update.version
+                    : update.state === 'installing' ? 'Restarting…'
+                                                   : 'Downloading ' + update.percent + '%';
+    b.classList.toggle('ready', !!ready);
+    b.title = ready ? 'Aster ' + update.version + ' is available' : 'Aster ' + (settings?.version || '');
+}
+function updateRow()
+{
+    const u = update || {}, busy = [ 'checking', 'downloading', 'installing' ].includes(u.state);
+    const hint = u.state === 'checking'      ? 'Checking GitHub…'
+                 : u.state === 'latest'      ? 'This is the latest version.'
+                 : u.state === 'available'   ? 'Version ' + u.version + ' is available.'
+                 : u.state === 'downloading' ? 'Downloading ' + u.version + ' · ' + u.percent + '%'
+                 : u.state === 'installing'  ? 'Closing to install. Aster opens again by itself.'
+                 : u.state === 'error'       ? u.text
+                                             : 'Updates come from github.com/xilostef/aster.';
+    const act = u.version ? button('Update and restart', () => send('installUpdate'), 'primary', 'check')
+                          : button('Check for updates', () => send('checkUpdate'), 'secondary', 'refresh');
+    act.disabled = busy;
+    const line = row('Aster ' + (settings?.number || ''), hint, act);
+    line.id = 'updateRow';
+    return line
+}
+function showUpdate()
+{
+    showDialog('update', 'Aster ' + update.version + ' is available');
+    panel.append(node('p', 'hint', 'You have ' + update.current + '. Aster downloads the new version, closes, updates and opens again. Your settings and models are kept.'),
+                 node('div', 'content notes', update.notes || 'No release notes.'));
+    foot.append(button('Later', dismiss), button('Update and restart', () => {
+                    send('installUpdate');
+                    closeDialog()
+                }, 'primary', 'check'));
 }
 function drawPlan()
 {
@@ -228,16 +267,16 @@ function start(text, viewOnly = screenOnly)
 function mini()
 {
     const box = $('mini');
-    const shown = (current?.events || []).filter(e => e.label !== 'Aster' && e.label !== 'Output');
+    const shown = (current?.events || []).filter(e => e.label !== 'Output');
     box.replaceChildren();
     if (!shown.length)
         return box.append(node('p', '', 'Executed steps appear here'));
     for (const e of shown.slice(-40))
     {
         const good = [ 'Executed', 'Ran', 'Opened', 'Model ready' ].includes(e.label);
-        const line = node('div', good ? '' : 'warn');
+        const line = node('div', e.label === 'Aster' ? 'said' : good ? '' : 'warn');
         line.title = e.label + ': ' + e.msg;
-        line.append(node('span', 'stamp', e.time), node('span', 'what', (good && e.label !== 'Ran' ? '' : e.label + ' · ') + e.msg));
+        line.append(node('span', 'stamp', e.time), node('span', 'what', (good && e.label !== 'Ran' || e.label === 'Aster' ? '' : e.label + ' · ') + e.msg));
         box.append(line)
     }
     box.scrollTop = box.scrollHeight
@@ -510,6 +549,8 @@ function drawSettings(page)
     }
     else if (page === 3)
     {
+        panel.append(updateRow());
+        toggle('Check for updates automatically', 'Asks GitHub once a day. Nothing installs by itself.', 'updates');
         const box = node('div', 'usage');
         box.id = 'usage';
         box.append(node('div', 'empty', 'Measuring…'));
@@ -519,7 +560,7 @@ function drawSettings(page)
                        button('Open log folder', () => send('logs'), 'secondary', 'folder'),
                        button('Quit Aster', () => send('quit'), 'secondary danger', 'power'));
         panel.append(actions, node('p', 'hint',
-                                   'Logs record timings and errors only. Tasks, typed text, speech and screenshots are never written to disk. Version ' +
+                                   'Logs record timings and errors only. Tasks, typed text, speech and screenshots are never written to disk, except reminders that are still waiting. Build ' +
                                        settings.version + '.'),
                      node('p', 'credit', 'Aster by xilostef · github.com/xilostef/aster'));
         send('usage');
@@ -535,6 +576,7 @@ function drawSettings(page)
                'commands');
         toggle('Dock while working', 'Move to a compact panel while controlling the screen, then restore the window.',
                'dock');
+        toggle('Stay small after a task', 'Keep the compact panel, so the result stays visible. The expand button brings the window back.', 'stay');
         toggle('Always on top', 'Keep the main window above other apps.', 'pin');
         toggle('Keep running in the tray', 'Closing the window keeps Aster listening in the notification area.', 'tray');
         toggle('Start with Windows', 'Open quietly in the tray when you sign in.', 'startup');
@@ -623,7 +665,8 @@ function options(kind)
     showDialog(kind, apps ? 'Open an app' : 'Try a task');
     const ideas = apps ? [ 'Calculator', 'Notepad', 'Paint', 'File Explorer' ] : [
         'Summarize the visible page in three bullets.', 'Tell me what to do next in this window.',
-        'Open Calculator and calculate 17 times 26.', 'Find the search box in the foreground app.', 'What time is it?'
+        'Open Paint and draw a house.', 'Open a new Notepad and write a short poem about the sea.', 'What is 15% of 80?',
+        'Remind me at 5 pm to stretch.', 'Snap this window to the left.', 'Take a screenshot.'
     ];
     ideas.forEach(text => panel.append(button(text, () => {
         closeDialog();
@@ -674,6 +717,7 @@ function command(c)
         dismiss();
         break;
     case 'new':
+        send('fresh');
         showTask(null);
         fill('');
         break;
@@ -707,6 +751,15 @@ function command(c)
     case 'library':
     case 'history':
         list(c);
+        break;
+    case 'version':
+        if (update?.state === 'available')
+            showUpdate();
+        else if (!running)
+        {
+            tab = 3;
+            send('settings')
+        }
         break;
     case 'shortcuts':
         showDialog(c, 'Keyboard shortcuts');
@@ -939,8 +992,12 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
                                                      'scaleY(' + Math.max(.18, Math.min(1, v * (1.6 - Math.abs(i - 2) * .28))) + ')');
         return
     }
+    case 'update':
+        update = d;
+        $('updateRow')?.replaceWith(updateRow());
+        break;
     case 'toast':
-        toast(d.text, d.kind);
+        toast(d.text, d.kind, d.stay);
         break;
     case 'usage': {
         const box = $('usage');

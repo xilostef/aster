@@ -1,2 +1,3 @@
-# Drawing. Nothing is saved, sent or deleted.
+# Drawing, then a follow-up that needs the task before it. Nothing is saved, sent or deleted.
 open ms paint and draw a house
+now add a sun next to it

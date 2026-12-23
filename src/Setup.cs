@@ -3,6 +3,7 @@
 //   Setup.exe --target <dir>       install somewhere else
 //   Setup.exe --no-register        copy files only: no Start menu entry or Apps & features entry
 //   Setup.exe --quiet              no dialogs
+//   Setup.exe --update <installer> --wait <pid>   used by Aster: waits, installs, restores on failure, starts Aster
 //   Setup.exe --uninstall          remove the installed app (models and other folders it points to are kept)
 // Models are never copied. The installed app reads model-folder.txt and reuses the existing Local folder.
 using System;
@@ -13,8 +14,6 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Aster setup")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 static class Setup
 {
@@ -26,7 +25,7 @@ static class Setup
     };
     static readonly string[] SourceFiles = { "voice.py", "ear.py", "Restore-Local.ps1" };
     static readonly string[] Preferences = {
-        "preferences.json", "commands.json", "microphone.txt", "control.txt", "wake-off.txt"
+        "preferences.json", "commands.json", "microphone.txt", "control.txt", "wake-off.txt", "reminders.json"
     };
 
     [STAThread]
@@ -40,6 +39,9 @@ static class Setup
             int t = Array.IndexOf(args, "--target");
             if (t >= 0 && t + 1 < args.Length)
                 target = Path.GetFullPath(args[t + 1]);
+            int u = Array.IndexOf(args, "--update");
+            if (u >= 0 && u + 1 < args.Length)
+                return Update(args[u + 1], target, args);
             if (args.Contains("--uninstall"))
                 return Uninstall(Path.GetDirectoryName(Application.ExecutablePath));
             var packed = Unpack();
@@ -82,6 +84,61 @@ static class Setup
             using (var from = self.GetManifestResourceStream(name)) using (var file = File.Create(to)) from.CopyTo(file);
         }
         return folder;
+    }
+
+    // Runs a copy of Setup from a temporary folder, so every installed file can be replaced. The files of the current
+    // version are kept aside first and put back if the new installer fails for any reason.
+    static int Update(string installer, string target, string[] args)
+    {
+        int w = Array.IndexOf(args, "--wait"), pid;
+        if (w >= 0 && w + 1 < args.Length && int.TryParse(args[w + 1], out pid))
+            try
+            {
+                Process.GetProcessById(pid).WaitForExit(60000);
+            }
+            catch (ArgumentException)
+            {
+            }
+        for (int i = 0; i < 40 && Running(target); i++)
+            System.Threading.Thread.Sleep(500);
+        // Aster is still open, for example because it was started again. Nothing has been touched.
+        if (Running(target))
+            return 1;
+        var keep = Path.Combine(Path.GetDirectoryName(installer), "previous");
+        var files = AppFiles.Concat(SourceFiles.Select(f => Path.Combine("src", f)))
+                        .Concat(new[] { @"WebView2-terms\LICENSE.txt", @"WebView2-terms\NOTICE.txt" })
+                        .Where(f => File.Exists(Path.Combine(target, f))).ToArray();
+        bool ok = false;
+        try
+        {
+            foreach (var f in files)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(keep, f)));
+                File.Copy(Path.Combine(target, f), Path.Combine(keep, f), true);
+            }
+            var run = Process.Start(new ProcessStartInfo(installer, "--quiet --target \"" + target + "\"" +
+                                                                        (args.Contains("--no-register") ? " --no-register" : "")) {
+                UseShellExecute = false
+            });
+            if (run.WaitForExit(180000))
+                ok = run.ExitCode == 0;
+            else
+            {
+                run.Kill();
+                run.WaitForExit(5000);
+            }
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine(e.Message);
+        }
+        if (!ok)
+            foreach (var f in files.Where(f => File.Exists(Path.Combine(keep, f))))
+                File.Copy(Path.Combine(keep, f), Path.Combine(target, f), true);
+        Process.Start(new ProcessStartInfo(Path.Combine(target, "Aster.exe"), ok ? "--updated" : "--update-failed") {
+            UseShellExecute = false, WorkingDirectory = target
+        });
+        return ok ? 0 : 1;
     }
 
     static void Tell(string text, MessageBoxIcon icon)
@@ -234,7 +291,7 @@ static class Setup
             key.SetValue("DisplayName", "Aster");
             key.SetValue("DisplayIcon", exe);
             key.SetValue("Publisher", "Aster");
-            key.SetValue("DisplayVersion", "1.1");
+            key.SetValue("DisplayVersion", Build.Version);
             key.SetValue("InstallLocation", target);
             key.SetValue("UninstallString", "\"" + Path.Combine(target, "Setup.exe") + "\" --uninstall");
             key.SetValue("QuietUninstallString", "\"" + Path.Combine(target, "Setup.exe") + "\" --uninstall --quiet");

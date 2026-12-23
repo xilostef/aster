@@ -164,3 +164,5 @@ nav .nav:hover{color:#ecebf3}
 #mini{display:none}.compact #mini{display:block;height:92px;margin-top:8px;padding:7px 10px;overflow-y:auto;background:#ffffff06;border:1px solid var(--line);border-radius:10px;font-size:12px;line-height:19px;color:#c9c7d3;user-select:text}
 #mini div{display:flex;gap:8px}#mini .what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#mini .stamp{flex:none;color:#85838f}#mini .warn .what{color:#e5c07b}#mini p{margin:0;color:#85838f}
 .credit{margin:14px 0 0;font-size:13px;font-weight:600;color:#cebfed;user-select:text}
+#version{color:#85838f;font-size:12px;padding:4px 6px;border-radius:8px;white-space:nowrap}#version:hover{color:#e9e7f2}#version.ready{color:#17131f;background:#cdbbfb;font-weight:600;padding:5px 11px}
+.notes{white-space:pre-wrap;line-height:1.55;margin-top:12px;max-height:300px;overflow-y:auto}#mini .said .what{white-space:normal;color:#e9e7f2}

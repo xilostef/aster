@@ -223,6 +223,102 @@ static bool ready(HWND target)
             return false;
     return true;
 }
+// Everything on the clipboard that can be copied. Bitmaps and palettes are rebuilt by Windows from the DIB.
+typedef vector<pair<UINT, vector<BYTE>>> Clip;
+static bool openClipboard(HWND owner)
+{
+    for (int i = 0; i < 20; i++)
+    {
+        if (OpenClipboard(owner))
+            return true;
+        Sleep(10);
+    }
+    return false;
+}
+static bool keepClipboard(Clip &saved)
+{
+    bool any = false;
+    for (UINT f = EnumClipboardFormats(0); f; f = EnumClipboardFormats(f))
+    {
+        any = true;
+        if (f == CF_BITMAP || f == CF_PALETTE || f == CF_METAFILEPICT || f == CF_ENHMETAFILE || f == CF_OWNERDISPLAY ||
+            (f >= CF_DSPTEXT && f <= CF_DSPENHMETAFILE) || (f >= CF_PRIVATEFIRST && f <= CF_GDIOBJLAST))
+            continue;
+        HANDLE h = GetClipboardData(f);
+        void *p = h ? GlobalLock(h) : nullptr;
+        if (!p)
+            continue;
+        auto b = static_cast<BYTE *>(p);
+        saved.push_back({f, vector<BYTE>(b, b + GlobalSize(h))});
+        GlobalUnlock(h);
+    }
+    return !any || !saved.empty();
+}
+static bool putClipboard(UINT format, const void *data, size_t size)
+{
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, max<size_t>(size, 1));
+    if (!h)
+        return false;
+    memcpy(GlobalLock(h), data, size);
+    GlobalUnlock(h);
+    if (SetClipboardData(format, h))
+        return true;
+    GlobalFree(h);
+    return false;
+}
+// Pastes text in one go and puts the previous clipboard back. Returns 1 when pasted, 0 when input was refused and
+// -1 when the clipboard could not be used, so the caller types instead.
+static int paste(const wstring &text, HWND target, unsigned epoch)
+{
+    HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    if (!owner)
+        return -1;
+    Clip saved;
+    int result = -1;
+    if (openClipboard(owner))
+    {
+        if (keepClipboard(saved) && EmptyClipboard())
+        {
+            wstring lines;
+            for (auto c : text)
+                lines += c == L'\n' ? wstring(L"\r\n") : wstring(1, c);
+            bool put = putClipboard(CF_UNICODETEXT, lines.c_str(), (lines.size() + 1) * 2);
+            // Keeps this short stop out of the clipboard history and cloud clipboard.
+            DWORD no = 0;
+            putClipboard(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing"), &no, 4);
+            putClipboard(RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), &no, 4);
+            putClipboard(RegisterClipboardFormatW(L"CanUploadToCloudClipboard"), &no, 4);
+            CloseClipboard();
+            DWORD mark = GetClipboardSequenceNumber();
+            if (put)
+            {
+                INPUT v[] = {key(VK_CONTROL), key('V'), key('V', 0, true), key(VK_CONTROL, 0, true)};
+                result = generation == epoch && ready(target) && sendBatch(v, 4) ? 1 : 0;
+                // Apps read the clipboard a moment after the shortcut.
+                if (result)
+                    Sleep(500);
+            }
+            // Something copied in the meantime is newer than what was saved.
+            if (GetClipboardSequenceNumber() == mark && openClipboard(owner))
+            {
+                EmptyClipboard();
+                for (auto &f : saved)
+                    putClipboard(f.first, f.second.data(), f.second.size());
+                CloseClipboard();
+            }
+        }
+        else
+            CloseClipboard();
+    }
+    DestroyWindow(owner);
+    return result;
+}
+static bool isTerminal(HWND h)
+{
+    wchar_t name[80] = {};
+    GetClassNameW(h, name, 80);
+    return !wcscmp(name, L"ConsoleWindowClass") || !wcscmp(name, L"CASCADIA_HOSTING_WINDOW_CLASS") || !wcscmp(name, L"mintty");
+}
 API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target)
 {
     auto epoch = generation.load();
@@ -253,7 +349,14 @@ API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target
         return 0;
     if (k == L"type")
     {
-        int sent = 0;
+        // Some apps, such as the Windows 11 Notepad, read typed letters late and mix them up when they arrive quickly.
+        // Longer text is therefore pasted, and short text is typed at a pace those apps can follow.
+        if ((v.size() > 24 || v.find(L'\n') != wstring::npos) && !isTerminal(target))
+        {
+            int pasted = paste(v, target, epoch);
+            if (pasted >= 0)
+                return pasted;
+        }
         for (auto c : v)
         {
             if (generation != epoch || !ready(target))
@@ -266,15 +369,13 @@ API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target
                     return 0;
                 for (int i = 0; i < 20 && (GetAsyncKeyState(VK_SHIFT) & 0x8000); i++)
                     Sleep(5);
-                Sleep(10);
+                Sleep(20);
                 continue;
             }
             INPUT pair[] = {key(0, c), key(0, c, true)};
             if (!sendBatch(pair, 2))
                 return 0;
-            // Long text goes faster, with regular pauses for the app to keep up.
-            if (v.size() < 80 || ++sent % 4 == 0)
-                Sleep(2);
+            Sleep(20);
         }
     }
     else if (k == L"key")

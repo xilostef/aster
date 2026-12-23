@@ -38,6 +38,8 @@ partial class Aster
         public bool tray { get; set; }
         public bool commands { get; set; }
         public bool trayHint { get; set; }
+        public bool stay { get; set; }
+        public bool updates { get; set; }
         public int idle { get; set; }
         public string sensitivity { get; set; }
         public string voice { get; set; }
@@ -50,6 +52,8 @@ partial class Aster
             dock = true;
             tray = true;
             commands = true;
+            stay = true;
+            updates = true;
             idle = 5;
             sensitivity = "normal";
         }
@@ -128,7 +132,7 @@ partial class Aster
                                             : planner.url.Host,
                    managed = planner != null && planner.Managed, localUrl = Local.Url, localId = Local.Model,
                    startup = Startup.Enabled, modernVoice = Ear.Available, whisper = Whisper.Available,
-                   engine = Ear.Status, version = BuildDate() });
+                   engine = Ear.Status, version = BuildDate(), number = Build.Version });
     }
     void Save(Preferences p)
     {
@@ -212,6 +216,19 @@ partial class Aster
             Diag.Error("Usage", e);
         }
     }
+    async void InstallFromButton()
+    {
+        try
+        {
+            await InstallUpdate(System.Threading.CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            Diag.Error("Update", e);
+            if (updateState != "error")
+                Emit("error", e.GetBaseException().Message);
+        }
+    }
     void Receive(Command c)
     {
         if (closing || c == null)
@@ -230,6 +247,8 @@ partial class Aster
                 UpdateEar();
                 if (hotkeyError != null)
                     Emit("error", hotkeyError);
+                LoadReminders();
+                WatchUpdates();
                 if (workflow != null)
                     RunWorkflow();
                 if (resumeTask)
@@ -250,7 +269,7 @@ partial class Aster
             case "max":
                 restorePanel = false;
                 if (compact)
-                    SizeMode(false);
+                    Expand();
                 else
                     ui.WindowState =
                         ui.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
@@ -264,12 +283,26 @@ partial class Aster
                 break;
             case "compact":
                 restorePanel = false;
-                SizeMode(!compact);
+                if (compact)
+                    Expand();
+                else
+                    SizeMode(true);
                 break;
             case "pin":
                 prefs.pin = !prefs.pin;
                 Save(prefs);
                 SendPreferences();
+                break;
+            case "fresh":
+                past.Clear();
+                break;
+            case "checkUpdate":
+            {
+                var checking = CheckUpdate(false);
+                break;
+            }
+            case "installUpdate":
+                InstallFromButton();
                 break;
             case "wake":
                 prefs.wake = !prefs.wake;
@@ -292,7 +325,7 @@ partial class Aster
                     break;
                 }
                 if (compact)
-                    SizeMode(false);
+                    Expand();
                 config = true;
                 UpdateEar();
                 SendPreferences();

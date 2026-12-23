@@ -6,7 +6,7 @@ Aster sees the screen, plans, and operates Windows apps with a local vision mode
 
 ## Install
 
-Run **Aster-Setup-1.1.exe** from the release, or **Setup.exe** from a build folder. It installs for the current user into `%LOCALAPPDATA%\Programs\Aster`, without administrator rights. It adds a Start menu entry and an Apps & features entry, and keeps your microphone, wake and approval preferences. Setup copies no models: it writes `model-folder.txt` pointing at the existing `Local` folder (about 20 GB). Uninstall from Apps & features, or run `Setup.exe --uninstall` in the install folder. The model folder is kept. Setup options: `--target <folder>`, `--no-register` and `--quiet`. The interface requires the Microsoft Edge WebView2 Runtime.
+Run **Aster-Setup-1.2.exe** from the release, or **Setup.exe** from a build folder. It installs for the current user into `%LOCALAPPDATA%\Programs\Aster`, without administrator rights. It adds a Start menu entry and an Apps & features entry, and keeps your microphone, wake and approval preferences. Setup copies no models: it writes `model-folder.txt` pointing at the existing `Local` folder (about 20 GB). Uninstall from Apps & features, or run `Setup.exe --uninstall` in the install folder. The model folder is kept. Setup options: `--target <folder>`, `--no-register` and `--quiet`. The interface requires the Microsoft Edge WebView2 Runtime.
 
 Closing the window hides Aster to the notification area, where it keeps listening for the wake phrase. Quit from the tray menu or Settings → System. Turn off **Keep running in the tray** under Settings → Control to exit on close. **Start with Windows** in the same tab or the tray menu starts Aster hidden at sign-in. A crash writes `logs\crash.txt`. Aster restarts itself once and shows what happened.
 
@@ -20,9 +20,19 @@ Closing the window hides Aster to the notification area, where it keeps listenin
 
 ## Drawing, dragging and writing
 
-Ask for a picture (“open Paint and draw a house”) and Aster draws lines, boxes, circles and curves with the selected tool. It can also drag sliders, selections and objects inside a window, and type text of several lines. New lines are sent as Shift+Enter, so they never send a chat message. Dragging a file or list entry asks first. F8, or moving the mouse yourself, ends a stroke at once.
+Ask for a picture (“open Paint and draw a house”) and Aster draws lines, boxes, circles and curves with the selected tool. It can also drag sliders, selections and objects inside a window, and type text of several lines. Longer text is pasted in one go, and your clipboard is put back afterwards. New lines never send a chat message. Dragging a file or list entry asks first. F8, or moving the mouse yourself, ends a stroke at once.
 
 The compact panel shows the executed steps in a small box under the composer.
+
+After a task the compact panel stays small, so the result is not covered. The expand button brings the full window back, and Settings → Control → **Stay small after a task** turns this off.
+
+## Follow-ups
+
+Aster remembers the last three screen tasks and their answers for 20 minutes, in memory only, so “now add a sun next to it” works. **New task** (Ctrl+N) forgets them.
+
+## Updates
+
+The version is shown at the bottom right. Aster asks GitHub once a day whether there is a newer release. The request contains only Aster's version, but GitHub sees your IP address, as with any website. Turn this off under Settings → System → **Check for updates automatically**. Nothing is installed until you click **Update and restart** or say “update yourself”. Aster then downloads the installer from this project's releases, compares its size and SHA-256 checksum with the ones GitHub publishes, closes, updates and opens again. If the update fails, the previous version is put back. Settings, saved commands, reminders and models are kept. The installer itself is not signed.
 
 ## Long tasks
 
@@ -46,7 +56,7 @@ With the switch on, Aster answers “Yes, sir?”, acknowledges tasks (“Right 
 
 ## Instant skills
 
-These work in both modes without the vision model, typed or spoken: “good morning”, “status report” (memory, disk, graphics card, battery, uptime), “set a timer for 10 minutes”, “remind me in an hour to call Mom”, “how much time is left”, “cancel the timer”, “set the volume to 40%”, “turn it up”, “mute”, “pause the music”, “next song”, “what's the date”. Timers live in memory and are lost when Aster quits.
+These work in both modes without the vision model, typed or spoken: “good morning”, “status report” (memory, disk, graphics card, battery, uptime), “set a timer for 10 minutes”, “remind me in an hour to call Mom”, “how much time is left”, “cancel the timer”, “set the volume to 40%”, “turn it up”, “mute”, “pause the music”, “next song”, “what's the date”. Also: “remind me at 5 pm to stretch”, “wake me up at 7 tomorrow”, “what is 15% of 80”, “convert 5 miles to km”, “minimize this window”, “snap this to the left”, “close this window”, “show the desktop”, “take a screenshot” (saved in Pictures, Screenshots), “lock the computer”, “do that again” and “what version are you”. Timers and reminders survive a restart: waiting ones, with their text, are kept in reminders.json. Aster must be running for them to go off. One that came due while it was closed is announced at the next start.
 
 ## Microphone and approvals
 

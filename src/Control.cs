@@ -54,6 +54,11 @@ static class Guard
         var stem = name.Substring(0, name.LastIndexOf('.'));
         return (goal ?? "").IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0 ? null : name;
     }
+    public static bool Unasked(Step s, string goal)
+    {
+        return s.op == "key" && Regex.IsMatch(s.arg, @"^(save|ctrl\+s)$") &&
+               !Regex.IsMatch(goal ?? "", @"(?i)\b(sav|stor|export|name it|call it|enregistr|sauvegard|guarda|speicher|salv)|\.[a-z0-9]{1,5}\b");
+    }
     public static Probe Inspect(Step s, bool deep = true)
     {
         var probe = Read(s, deep);

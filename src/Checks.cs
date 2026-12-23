@@ -233,6 +233,73 @@ class Checks
         var field = new Step { op = "type", arg = "hello", risk = "routine", target = "Password" };
         Check(Guard.Ask(field, "App", new Probe(), true), "unlabelled password field asks");
     }
+    static void TestUpdates()
+    {
+        var hash = new string('a', 64);
+        Func<string, string, string, string, string> feed = (tag, name, url, digest) =>
+            "{\"tag_name\":\"" + tag + "\",\"body\":\"Aster\\n\\n**New**\\n- [Fast](https://x.y) <b>one</b>\\n\\n**Install**\\nstuff\",\"assets\":[{\"name\":\"" + name +
+            "\",\"size\":2551296,\"digest\":\"" + digest + "\",\"browser_download_url\":\"" + url + "\"}]}";
+        const string home = "https://github.com/xilostef/aster/releases/download/v1.3/Aster-Setup-1.3.exe";
+        var r = Updates.Parse(feed("v1.3", "Aster-Setup-1.3.exe", home, "sha256:" + hash));
+        Check(r != null && r.version == "1.3" && r.hash == hash && r.size == 2551296 && r.notes.Contains("• Fast <b>one</b>") && !r.notes.Contains("stuff"),
+              "release read from GitHub's answer");
+        Check(Updates.Parse(feed("v1.3", "Aster-Setup-1.3.exe", "https://evil.example/Aster-Setup-1.3.exe", "sha256:" + hash)) == null &&
+                  Updates.Parse(feed("v1.3", "Aster-Setup-1.3.exe", home, "")) == null &&
+                  Updates.Parse(feed("v1.3", "Other.exe", home, "sha256:" + hash)) == null &&
+                  Updates.Parse(feed("nightly", "Aster-Setup-1.3.exe", home, "sha256:" + hash)) == null && Updates.Parse("{}") == null,
+              "installers from elsewhere or without a checksum are refused");
+        Check(Updates.Newer("1.3", "1.2") && Updates.Newer("1.10", "1.9") && Updates.Newer("1.2.1", "1.2") && !Updates.Newer("1.2", "1.2.0") &&
+                  !Updates.Newer("1.1", "1.2"),
+              "versions compared as numbers");
+        var file = Path.GetTempFileName();
+        File.WriteAllText(file, "abc");
+        var good = new Release { size = 3, hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" };
+        Check(Updates.Matches(file, good) && !Updates.Matches(file, new Release { size = 3, hash = hash }), "download checksum verified");
+        File.Delete(file);
+        Check(System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString() == Build.Full && Build.Full.StartsWith(Build.Version + "."),
+              "one version everywhere");
+    }
+    static void TestHandy()
+    {
+        Func<string, string> answer = t => { var k = Butler.Find(t); return k == null ? null : k.kind == "answer" ? k.text : "[" + k.kind + (k.text == "" ? "" : " " + k.text) + "]"; };
+        foreach (var pair in new[] {
+                     new[] { "What is 17 times 26?", "That is 442." }, new[] { "15% of 80", "That is 12." }, new[] { "calculate (2 + 3) * 4.5", "That is 22.5." },
+                     new[] { "what's 1,250 divided by 8", "That is 156.25." }, new[] { "What is seven times eight?", "That is 56." },
+                     new[] { "what is the square root of 144", "That is 12." }, new[] { "square root of 144", "That is 12." }, new[] { "2 to the power of 10", "That is 1,024." },
+                     new[] { "what is 5 divided by 0", "That has no answer." }, new[] { "-2^2", "That is -4." }, new[] { "0.1 + 0.2", "That is 0.3." },
+                     new[] { "12 squared", "That is 144." }, new[] { "2026-12-23", null }, new[] { "555-1234", null }, new[] { "24/7", null }, new[] { "42", null },
+                     new[] { "Open Calculator and calculate 17 times 26", null }, new[] { "what is 5 plus tax", null },
+                     new[] { "Convert 5 miles to km", "5 miles is 8.05 kilometers." }, new[] { "what is 70 fahrenheit in celsius", "70 degrees Fahrenheit is 21.11 degrees Celsius." },
+                     new[] { "How many ounces are in 2 pounds?", "2 pounds is 32 ounces." }, new[] { "how many feet in a mile", "1 mile is 5,280 feet." },
+                     new[] { "convert 5 miles to kg", null }, new[] { "convert this file to pdf", null }, new[] { "how many files are in my documents", null },
+                     new[] { "Minimize this window", "[window minimize]" }, new[] { "close this", "[window close]" }, new[] { "snap it to the left", "[window left]" },
+                     new[] { "maximise the window", "[window maximize]" }, new[] { "close the door app now", null }, new[] { "close Notepad", null }, new[] { "show my desktop", "[desktop]" },
+                     new[] { "lock my computer", "[lock]" }, new[] { "take a screenshot", "[shot]" }, new[] { "do that again", "[again]" },
+                     new[] { "check for updates", "[check]" }, new[] { "update yourself", "[upgrade]" }, new[] { "update my resume", null }, new[] { "what version are you", "[version]" } })
+            Check(answer(pair[0]) == pair[1], "quick: " + pair[0] + " → " + (answer(pair[0]) ?? "model"));
+        var now = new DateTime(2026, 12, 23, 14, 30, 0);
+        foreach (var pair in new[] {
+                     new[] { "Remind me at 5 pm to stretch.", "12-23 17:00", "stretch" }, new[] { "remind me to call Mom at 5:30", "12-23 17:30", "call Mom" },
+                     new[] { "remind me tomorrow at 9 to pay rent", "12-24 09:00", "pay rent" }, new[] { "Set an alarm for 7 am", "12-24 07:00", "" },
+                     new[] { "remind me to leave at 2", "12-24 02:00", "leave" }, new[] { "set an alarm for 23:15", "12-23 23:15", "" }, new[] { "wake me up at 6:45 tomorrow", "12-24 06:45", "" },
+                     new[] { "remind me at noon to eat", "12-24 12:00", "eat" }, new[] { "remind me to buy 5", "", "" }, new[] { "remind me at 25 to go", "", "" } })
+        {
+            var k = Butler.Find(pair[0], now);
+            var got = k == null || k.at == null ? "" : k.at.Value.ToString("MM-dd HH:mm");
+            Check(got == pair[1] && (k == null || k.note == pair[2]), "reminder: " + pair[0] + " → " + got + (k == null ? "" : " / " + k.note));
+        }
+        var utc = DateTime.UtcNow;
+        Check(Aster.Due(new Aster.Reminder { note = "stretch", due = utc }, utc) == "A reminder: stretch." &&
+                  Aster.Due(new Aster.Reminder { note = "stretch", due = utc.AddHours(-3) }, utc).Contains("It was due at"),
+              "late reminders say when they were due");
+        var m = new TaskMemory { Before = TaskMemory.Earlier(new[] { new[] { "draw a house in Paint", "A house has been drawn." } }) };
+        Check(m.Context.Contains("“draw a house in Paint” → A house has been drawn.") && new TaskMemory().Context.StartsWith("Observation"),
+              "a follow-up sees the previous task");
+        var plain = Launcher.Find("notepad", true);
+        var fresh = Launcher.Find("a new notepad", true);
+        Check(plain != null && !plain.fresh && fresh != null && fresh.fresh && fresh.target == plain.target && Launcher.Find("a new idea", true) == null,
+              "a new Notepad opens another window");
+    }
     static void TestButler()
     {
         string rest;
@@ -602,6 +669,10 @@ class Checks
                   Guard.Intrudes(write, "README.md - Notepad", page, "write a poem in the readme") == null &&
                   Guard.Intrudes(write, "README.md - Notepad", page, "add a poem here") == null,
               "never writes into an open file the task did not mention");
+        var store = new Step { op = "key", arg = "ctrl+s" };
+        Check(Guard.Unasked(store, "write a hello world script in rust") && !Guard.Unasked(store, "write a script and save it") &&
+                  !Guard.Unasked(store, "write hello world to main.rs"),
+              "saving nobody asked for is skipped");
         int bad = 0;
         foreach (var t in new[] { "", "click|a|b|c|r", "hack|x", "type|a|r|x\nclick|1|1|a|r", "memo: only", "draw|x|rect 1 2 3", "draw|x|star 1 2 3 4", "drag|1|2|3|a|r" })
             try
@@ -663,6 +734,8 @@ class Checks
                 TestMemory();
                 TestGuard();
                 TestButler();
+            TestUpdates();
+            TestHandy();
                 TestLauncher();
                 TestCommands();
                 TestLines();
@@ -833,7 +906,60 @@ class Checks
         Pump();
         ok = run(new Step { op = "type", arg = "Roses are red,\nViolets are blue." });
         Check(ok == 1 && text.Text.Replace("\r", "") == "Roses are red,\nViolets are blue.", "text with several lines typed");
-        w.Close();
+        // Longer text is pasted. The clipboard must come back, and a picture on it must survive too.
+        var code = "fn main() {\n    println!(\"Hello, world!\");\n}";
+        IDataObject mine = null;
+        try
+        {
+            mine = Clipboard.GetDataObject();
+        }
+        catch
+        {
+        }
+        bool empty = mine == null || mine.GetFormats().Length == 0;
+        if (empty)
+            Clipboard.SetText("Aster clipboard test");
+        var had = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+        bool picture = Clipboard.ContainsImage(), files = Clipboard.ContainsFileDropList();
+        text.Clear();
+        ok = run(new Step { op = "type", arg = code });
+        Check(ok == 1 && text.Text.Replace("\r", "") == code, "code pasted exactly");
+        Check((had == null || Clipboard.GetText() == had) && Clipboard.ContainsImage() == picture &&
+                  Clipboard.ContainsFileDropList() == files,
+              "clipboard put back after pasting");
+        if (empty)
+            Clipboard.Clear();
+        text.Clear();
+        ok = run(new Step { op = "type", arg = "println!(\"Hi\");" });
+        Check(ok == 1 && text.Text == "println!(\"Hi\");", "short text typed exactly");
+        // Window commands on this test window, and a screenshot into a temporary folder.
+        Action<string> window = what =>
+        {
+            var act = Task.Run(() => Handy.Window(what, h));
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 500 || !act.IsCompleted)
+                Pump();
+        };
+        w.MinWidth = 100;
+        window("maximize");
+        bool big = w.WindowState == WindowState.Maximized;
+        window("minimize");
+        bool small = w.WindowState == WindowState.Minimized;
+        window("left");
+        var half = System.Windows.Forms.Screen.FromHandle(h).WorkingArea;
+        var corner = w.PointToScreen(new Point(0, 0));
+        bool left = w.WindowState == WindowState.Normal && Math.Abs(corner.X - half.Left) < 12 && Math.Abs(w.ActualWidth * Scale(w) - half.Width / 2) < 24;
+        Check(Handy.Usable(h) && big && small && left, "window maximized, minimized and snapped: " + big + " " + small + " " + left + " " + w.WindowState + " " + corner + " " + w.ActualWidth * Scale(w) + " in " + half);
+        var shots = Path.Combine(Path.GetTempPath(), "aster-shot-" + Guid.NewGuid().ToString("N"));
+        var shot = Handy.Screenshot(shots);
+        using (var image = System.Drawing.Image.FromFile(shot)) Check(image.Width >= Desktop.GetSystemMetrics(0), "screenshot saved");
+        Directory.Delete(shots, true);
+        window("close");
+        Check(!Handy.Exists(h), "window closed by command");
+    }
+    static double Scale(Window w)
+    {
+        return PresentationSource.FromVisual(w) == null ? 1 : PresentationSource.FromVisual(w).CompositionTarget.TransformToDevice.M11;
     }
     static void DesktopParts()
     {

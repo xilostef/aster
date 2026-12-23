@@ -9,6 +9,7 @@
 /microphone.txt
 /control.txt
 /wake-off.txt
+/reminders.json
 /results*.txt
 /dist
 /voice*.txt

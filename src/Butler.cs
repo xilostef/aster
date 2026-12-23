@@ -216,14 +216,17 @@ static class Butler
 
     public sealed class Skill
     {
-        public string kind, note = "";
+        public string kind, note = "", text = "";
+        // Set for "at 5 pm", empty for "in 10 minutes".
+        public DateTime? at;
         public int number;
         public TimeSpan span;
         // Changes sound or playback, so "Review every action" and View only apply.
         public bool Acts
         {
             get {
-                return kind == "volume" || kind == "louder" || kind == "mute" || kind == "media";
+                return kind == "volume" || kind == "louder" || kind == "mute" || kind == "media" || kind == "window" || kind == "desktop" || kind == "lock" ||
+                       kind == "shot" || kind == "upgrade";
             }
         }
     }
@@ -234,7 +237,7 @@ static class Butler
     const string Amount = @"(?:\d+(?:\.\d+)?|half an?|an?|[a-z]+(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)";
     const string Length = @"(?<span>" + Amount + @"[ -](?:hours?|minutes?|mins?|seconds?|secs?)(?:,? (?:and )?" + Amount +
                           @" (?:hours?|minutes?|mins?|seconds?|secs?))*(?: and a half)?)";
-    static double Number(string s)
+    public static double Number(string s)
     {
         double v;
         if (double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v))
@@ -268,8 +271,51 @@ static class Butler
             seconds += unit / 2;
         return seconds >= 1 && seconds <= 86400 ? TimeSpan.FromSeconds(Math.Round(seconds)) : (TimeSpan?)null;
     }
+    const string Clock = @"(?<time>(?:(?<tom>tomorrow) )?(?:at |for )?(?:(?<h>\d{1,2})(?:[:.](?<m>\d{2}))? ?(?<half>am|pm|a\.?m\.?|p\.?m\.?|o'clock)?|(?<name>noon|midnight))(?: (?<tom>tomorrow|today))?)";
+    // The next time the clock shows this. Without am or pm the nearest one counts, and tomorrow means daytime.
+    static DateTime? When(Match m, DateTime now, bool wake)
+    {
+        bool tomorrow = m.Groups["tom"].Value == "tomorrow";
+        int h, min = m.Groups["m"].Success ? int.Parse(m.Groups["m"].Value) : 0;
+        var half = m.Groups["half"].Value.Replace(".", "");
+        if (m.Groups["name"].Success)
+        {
+            h = m.Groups["name"].Value == "noon" ? 12 : 0;
+            half = "fixed";
+        }
+        else
+            h = int.Parse(m.Groups["h"].Value);
+        if (h > 23 || min > 59 || ((half == "am" || half == "pm") && (h < 1 || h > 12)))
+            return null;
+        if (half == "am" || half == "pm")
+            h = h % 12 + (half == "pm" ? 12 : 0);
+        // Nobody asks to be woken in the evening without saying so.
+        if (wake && half != "pm" && half != "fixed" && h >= 1 && h <= 11)
+            half = "am";
+        bool open = half != "am" && half != "pm" && half != "fixed" && h >= 1 && h <= 12;
+        var day = now.Date.AddDays(tomorrow ? 1 : 0);
+        if (open && tomorrow)
+            h = h == 12 ? 12 : h < 7 ? h + 12 : h;
+        var at = day.AddHours(h).AddMinutes(min);
+        if (!tomorrow)
+        {
+            if (open)
+            {
+                at = day.AddHours(h % 12).AddMinutes(min);
+                while (at <= now)
+                    at = at.AddHours(12);
+            }
+            else if (at <= now)
+                at = at.AddDays(1);
+        }
+        return at;
+    }
+    public static string Moment(DateTime at, DateTime now)
+    {
+        return at.ToString("h:mm tt") + (at.Date == now.Date ? "" : at.Date == now.Date.AddDays(1) ? " tomorrow" : " on " + at.ToString("dddd, MMMM d"));
+    }
     // Whole-sentence matches only. Anything longer or different goes to the model.
-    public static Skill Find(string raw)
+    public static Skill Find(string raw, DateTime? clock = null)
     {
         var text = Regex.Replace((raw ?? "").Trim().TrimEnd('.', '!', '?', ' ').Replace("’", "'"), @"\s+", " ");
         var low = Regex.Replace(text.ToLowerInvariant(), @"^(?:(?:please|can you|could you|would you)\s+)+|,? please$", "");
@@ -305,9 +351,51 @@ static class Butler
             return new Skill { kind = "timer", span = span.Value,
                                note = note.Success && at >= 0 ? text.Substring(at, note.Length) : "" };
         }
-        if (Regex.IsMatch(low, @"^(?:cancel|stop|clear|delete) (?:all |the |my )*(?:timers?|reminders?)$"))
+        m = Regex.Match(low, @"^remind me " + Clock + @" (?:to|about|that) (?<note>.+)$");
+        if (!m.Success)
+            m = Regex.Match(low, @"^remind me (?:to|about|that) (?<note>.+?) " + Clock + "$");
+        if (!m.Success)
+            m = Regex.Match(low, @"^(?:set |create )?(?:an? |the )?(?:alarm|reminder) " + Clock + @"(?: (?:to|for|called) (?<note>.+))?$");
+        if (!m.Success)
+            m = Regex.Match(low, @"^wake me(?: up)? (?=at|tomorrow)" + Clock + "$");
+        bool waking = low.StartsWith("wake ") || (low.Contains("alarm") && m.Groups["tom"].Value == "tomorrow");
+        // "at" or a clear time is needed, so "remind me to buy 5" stays a sentence.
+        if (m.Success && (m.Groups["half"].Success || m.Groups["m"].Success || m.Groups["name"].Success || Regex.IsMatch(m.Groups["time"].Value, @"\b(at|for)\b")))
+        {
+            var now = clock ?? DateTime.Now;
+            var at = When(m, now, waking);
+            if (at == null)
+                return null;
+            var note = m.Groups["note"];
+            int from = low.Length == text.Length ? note.Index : text.ToLowerInvariant().IndexOf(note.Value, StringComparison.Ordinal);
+            return new Skill { kind = "timer", at = at, span = at.Value - now, note = note.Success && from >= 0 ? text.Substring(from, note.Length) : "" };
+        }
+        if (Regex.IsMatch(low, @"^(?:do (?:that|it) again|repeat (?:that|the last (?:task|command))|again|(?:one more time|once more))$"))
+            return new Skill { kind = "again" };
+        if (Regex.IsMatch(low, @"^(?:check for (?:an? )?(?:new )?(?:aster )?updates?|is there (?:an?|a new) (?:update|version)|are you up to date)$"))
+            return new Skill { kind = "check" };
+        if (Regex.IsMatch(low, @"^(?:update (?:yourself|aster|jarvis)|install the (?:new )?(?:update|version))(?: now)?$"))
+            return new Skill { kind = "upgrade" };
+        if (Regex.IsMatch(low, @"^(?:what|which) version (?:are you|is this|of aster is this|do i have)$|^what(?:'s| is) your version$"))
+            return new Skill { kind = "version" };
+        m = Regex.Match(low, @"^(?<w>minimi[sz]e|maximi[sz]e|restore|close) (?:this|that|it|(?:this|the|that|the current|the active) (?:window|app))$");
+        if (m.Success)
+            return new Skill { kind = "window", text = m.Groups["w"].Value.Replace("ise", "ize") };
+        m = Regex.Match(low, @"^(?:snap|move|put|dock) (?:this|it|the|that)(?: window| app)? (?:to |on )?(?:the )?(?<w>left|right)(?: side| half)?$");
+        if (m.Success)
+            return new Skill { kind = "window", text = m.Groups["w"].Value };
+        if (Regex.IsMatch(low, @"^(?:show (?:me )?(?:the |my )?desktop|minimi[sz]e (?:everything|all(?: (?:the )?windows)?))$"))
+            return new Skill { kind = "desktop" };
+        if (Regex.IsMatch(low, @"^lock (?:the |my |this )?(?:computer|pc|screen|laptop)$"))
+            return new Skill { kind = "lock" };
+        if (Regex.IsMatch(low, @"^(?:take|make|save|grab) (?:a |me a )?(?:screenshot|screen shot|picture of (?:the|my) screen)$"))
+            return new Skill { kind = "shot" };
+        var answer = Handy.Calculate(low) ?? Handy.Convert(low);
+        if (answer != null)
+            return new Skill { kind = "answer", text = answer };
+        if (Regex.IsMatch(low, @"^(?:cancel|stop|clear|delete) (?:all |the |my )*(?:timers?|reminders?|alarms?)$"))
             return new Skill { kind = "untimer" };
-        if (Regex.IsMatch(low, @"^(?:how (?:much|long)(?: time)? is left(?: on (?:the|my) timer)?|what timers (?:are|do i have) .*)$"))
+        if (Regex.IsMatch(low, @"^(?:how (?:much|long)(?: time)? is left(?: on (?:the|my) timer)?|what (?:timers|reminders|alarms) (?:are|do i have).*|(?:show|list) (?:my |the )?(?:timers|reminders|alarms))$"))
             return new Skill { kind = "timers" };
         m = Regex.Match(low, @"^(?:set |turn |change )?(?:the )?volume (?:to |at )?(?<n>\d{1,3}) ?(?:%|percent)?$");
         if (m.Success && int.Parse(m.Groups["n"].Value) <= 100)

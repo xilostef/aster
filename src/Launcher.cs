@@ -15,6 +15,8 @@ class LaunchApp
 {
     public string name, target;
     public bool system;
+    // "a new Notepad": start another window even when one is open.
+    public bool fresh;
 }
 
 // Windows blocks input from a normal app into a window that runs as administrator (UIPI).
@@ -163,6 +165,16 @@ static class Launcher
     // returns null so the request goes to the vision model instead of opening the wrong app.
     public static LaunchApp Find(string request, bool exactOnly = false)
     {
+        var m = Regex.Match((request ?? "").Trim(), @"^(?:an? )?(?:(?<new>new|another|fresh|blank|empty) )?(?<app>.+?)(?<unit> (?:tab|document|file|page))?$", RegexOptions.IgnoreCase);
+        // "New Outlook" can be the real name of an app, so the full request goes first.
+        var direct = Named(request, exactOnly || m.Groups["new"].Success);
+        if (direct != null || !m.Success || m.Groups["app"].Value == (request ?? "").Trim() || (m.Groups["unit"].Success && !m.Groups["new"].Success))
+            return direct;
+        var app = Named(m.Groups["app"].Value, exactOnly);
+        return app == null ? null : new LaunchApp { name = app.name, target = app.target, system = app.system, fresh = m.Groups["new"].Success };
+    }
+    static LaunchApp Named(string request, bool exactOnly)
+    {
         var want = Clean(request);
         if (want.Length < 2)
             return null;
@@ -243,7 +255,7 @@ static class Launcher
         // An app that is already open is brought forward instead of starting a second copy.
         var existing = Windows().FirstOrDefault(w => Matches(w.Value, app, words));
         // Paint always gets a new window, so a picture that is already open is never drawn over.
-        if (existing.Key != IntPtr.Zero && app.target != "mspaint.exe" && !app.target.StartsWith("shell:") && !app.target.StartsWith("ms-"))
+        if (existing.Key != IntPtr.Zero && app.target != "mspaint.exe" && !app.fresh && !app.target.StartsWith("shell:") && !app.target.StartsWith("ms-"))
         {
             Front(existing.Key);
             return existing.Value;
@@ -255,7 +267,7 @@ static class Launcher
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         var watch = Stopwatch.StartNew();
         KeyValuePair<IntPtr, string> any = default(KeyValuePair<IntPtr, string>);
-        while (watch.ElapsedMilliseconds < 9000)
+        while (watch.ElapsedMilliseconds < (app.fresh ? 5000 : 9000))
         {
             await Task.Delay(150, ct);
             var fresh = Windows().Where(w => !before.Contains(w.Key)).ToList();

@@ -14,8 +14,6 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 [assembly: System.Reflection.AssemblyTitle("Aster")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 partial class Aster
 {
@@ -234,6 +232,7 @@ partial class Aster
             };
             a.workflow = workflow;
             a.resumeTask = args.Contains("--resume");
+            a.updateOutcome = args.FirstOrDefault(x => x == "--updated" || x == "--update-failed");
             a.Init(background, Diag.TakeCrash());
             app.Run();
             GC.KeepAlive(instance);
@@ -249,7 +248,7 @@ partial class Aster
     }
     static string BuildDate()
     {
-        return "1.1 · " + File.GetLastWriteTime(System.Reflection.Assembly.GetExecutingAssembly().Location).ToString("yyyy.MM.dd");
+        return Build.Version + " · " + File.GetLastWriteTime(System.Reflection.Assembly.GetExecutingAssembly().Location).ToString("yyyy.MM.dd");
     }
     int recoveries;
     DateTime lastRecovery;
@@ -341,6 +340,20 @@ partial class Aster
         }
         State("Ready");
     }
+    // Finished tasks of the last minutes, for follow-ups. Kept in memory only.
+    readonly List<string[]> past = new List<string[]>();
+    DateTime pastAt;
+    string lastGoal, answered;
+    // The panel stayed small after a task so that the result remains visible.
+    bool kept, acted;
+    void Expand()
+    {
+        bool was = kept;
+        kept = restorePanel = false;
+        SizeMode(false);
+        if (was)
+            ui.WindowState = previousWindowState;
+    }
     string result;
     bool restorePanel;
     WindowState previousWindowState;
@@ -350,12 +363,16 @@ partial class Aster
         if (restorePanel)
         {
             restorePanel = false;
-            if (compact)
+            if (compact && prefs.stay && acted)
+                kept = true;
+            else if (compact)
             {
+                kept = false;
                 SizeMode(false);
                 ui.WindowState = previousWindowState;
             }
         }
+        acted = false;
         if (captureExcluded)
         {
             SetWindowDisplayAffinity(self, 0);
@@ -377,6 +394,8 @@ partial class Aster
                 {
                     fromTray = false;
                     ui.Hide();
+                    if (kept)
+                        Expand();
                 }
             };
             timer.Start();
@@ -386,6 +405,7 @@ partial class Aster
     {
         if (prefs.jarvis)
             text = Butler.Sir(text);
+        answered = text;
         Log("Aster", text);
         State("Ready");
         var spoken = Speak(text);
@@ -600,6 +620,8 @@ partial class Aster
         if (server != null)
             server.Manner = prefs.jarvis ? Butler.Manner : "";
         var memory = new TaskMemory();
+        if (pastAt > DateTime.Now.AddMinutes(-20))
+            memory.Before = TaskMemory.Earlier(past);
         if (opened != null)
             memory.Record("Opened " + opened + " (already done)", opened);
         // Follow-ups the model decided together with its last action, and the window they were meant for.
@@ -607,16 +629,19 @@ partial class Aster
         var expected = IntPtr.Zero;
         // Screenshot width for the next turn. 0 sends none: after a command, its text output is enough.
         int width = 1280;
-        if (remote && !compact && prefs.dock)
+        if (remote && (!compact || kept) && prefs.dock)
         {
-            previousWindowState = ui.WindowState;
+            if (!compact)
+            {
+                previousWindowState = ui.WindowState;
+                SizeMode(true);
+            }
             restorePanel = true;
-            SizeMode(true);
         }
         captureExcluded = SetWindowDisplayAffinity(self, 0x11);
         ui.Topmost = true;
         int blocked = 0;
-        bool nudged = false;
+        bool nudged = false, unsaved = false;
         while (true)
         {
             await Gate(ct);
@@ -826,6 +851,16 @@ partial class Aster
                     continue;
                 }
 
+                // The model likes to save its work. Nobody asked for that, so it is skipped instead of asking the user.
+                if (remote && !unsaved && Guard.Unasked(step, goal))
+                {
+                    unsaved = true;
+                    queue.Clear();
+                    Show();
+                    Log("Skipped", "Saving was not part of the task.");
+                    memory.NoProgress("Skipped saving: the goal does not ask for it. If the rest is done, answer done.");
+                    continue;
+                }
                 bool review = prefs.strict || intruded != null || Guard.Ask(step, frame.title, probe, remote, true, goal);
                 if (review)
                 {
@@ -896,6 +931,7 @@ partial class Aster
                     continue;
                 }
                 blocked = 0;
+                acted = true;
                 var executed = string.IsNullOrWhiteSpace(step.target) ? desc : step.target + "   ·   " + desc;
                 Log("Executed", executed);
                 if (!remote)
@@ -1114,8 +1150,74 @@ partial class Aster
         }
     }
     bool byVoiceNow;
-    readonly List<DispatcherTimer> timers = new List<DispatcherTimer>();
-    readonly Dictionary<DispatcherTimer, DateTime> due = new Dictionary<DispatcherTimer, DateTime>();
+    public class Reminder
+    {
+        public string note { get; set; }
+        public string length { get; set; }
+        // Universal time, so a time zone change does not move it.
+        public DateTime due { get; set; }
+        public bool clock { get; set; }
+    }
+    List<Reminder> reminders = new List<Reminder>();
+    DispatcherTimer ticking;
+    static readonly string remindersFile = Path.Combine(Local.Root, "reminders.json");
+    void SaveReminders()
+    {
+        if (workflow != null)
+            return;
+        try
+        {
+            if (reminders.Count == 0)
+                File.Delete(remindersFile);
+            else
+                File.WriteAllText(remindersFile, json.Serialize(reminders));
+        }
+        catch (Exception e)
+        {
+            Diag.Error("Reminders", e);
+        }
+    }
+    void LoadReminders()
+    {
+        if (ticking != null || workflow != null)
+            return;
+        try
+        {
+            if (File.Exists(remindersFile))
+                reminders = json.Deserialize<List<Reminder>>(File.ReadAllText(remindersFile)) ?? reminders;
+        }
+        catch (Exception e)
+        {
+            Diag.Error("Reminders", e);
+        }
+        ticking = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        ticking.Tick += (o, e) =>
+        {
+            var now = DateTime.UtcNow;
+            var ready = reminders.Where(r => r.due <= now).OrderBy(r => r.due).ToArray();
+            if (ready.Length == 0 || closing || capturing)
+                return;
+            foreach (var r in ready)
+                reminders.Remove(r);
+            SaveReminders();
+            var text = string.Join(" ", ready.Select(r => Due(r, now)).ToArray());
+            if (prefs.jarvis)
+                text = Butler.Sir(text);
+            Emit("toast", new { text, kind = "ok", stay = true });
+            tray.Balloon("Aster", text);
+            Speech.Cue();
+            var spoken = Speak(text);
+        };
+        ticking.Start();
+    }
+    // A reminder that came due while Aster was closed or the PC slept says when it was meant for.
+    internal static string Due(Reminder r, DateTime now)
+    {
+        bool late = now - r.due > TimeSpan.FromMinutes(2);
+        var was = late ? " It was due at " + Butler.Moment(r.due.ToLocalTime(), now.ToLocalTime()) + "." : "";
+        return (!string.IsNullOrEmpty(r.note) ? "A reminder: " + r.note + "." : r.clock ? "Your alarm for " + r.due.ToLocalTime().ToString("h:mm tt") + "."
+                                                                                       : "Your " + r.length + " timer is done.") + was;
+    }
     void SetJarvis(bool on)
     {
         prefs.jarvis = on;
@@ -1139,7 +1241,8 @@ partial class Aster
     async Task Perform(Butler.Skill s, CancellationToken ct)
     {
         if (s.Acts && prefs.strict)
-            await Review("Change sound or playback?", "", null, null, ct);
+            await Review(s.kind == "window" || s.kind == "desktop" ? "Change this window?" : s.kind == "lock" ? "Lock this PC?" : s.kind == "shot" ? "Save a screenshot?"
+                         : s.kind == "upgrade" ? "Update Aster?" : "Change sound or playback?", "", null, null, ct);
         switch (s.kind)
         {
         case "home":
@@ -1173,23 +1276,25 @@ partial class Aster
             break;
         case "timer":
             Remind(s);
-            Answer(s.note == "" ? "Timer set for " + Butler.Span(s.span) + "."
-                                : "I will remind you in " + Butler.Span(s.span) + ".");
+            Answer(s.at != null ? (s.note == "" ? "Alarm set for " : "I will remind you at ") + Butler.Moment(s.at.Value, DateTime.Now) + "."
+                   : s.note == "" ? "Timer set for " + Butler.Span(s.span) + "."
+                                  : "I will remind you in " + Butler.Span(s.span) + ".");
             break;
         case "untimer":
         {
-            int n = timers.Count;
-            foreach (var t in timers)
-                t.Stop();
-            timers.Clear();
-            due.Clear();
-            Answer(n == 0 ? "No timers are running." : n == 1 ? "Timer cancelled." : n + " timers cancelled.");
+            int n = reminders.Count;
+            reminders.Clear();
+            SaveReminders();
+            Answer(n == 0 ? "No timers or reminders are set." : n == 1 ? "Cancelled." : "All " + n + " are cancelled.");
             break;
         }
         case "timers":
-            Answer(timers.Count == 0 ? "No timers are running."
-                                     : string.Join(" ", timers.OrderBy(t => due[t]).Select(
-                                           t => Butler.Span(TimeSpan.FromSeconds(Math.Max(1, Math.Round((due[t] - DateTime.Now).TotalSeconds)))) + " left.").ToArray()));
+            Answer(reminders.Count == 0
+                       ? "No timers or reminders are set."
+                       : string.Join(" ", reminders.OrderBy(r => r.due).Select(
+                             r => (r.note == "" ? "" : r.note + ": ") +
+                                  (r.clock ? Butler.Moment(r.due.ToLocalTime(), DateTime.Now) + "."
+                                           : Butler.Span(TimeSpan.FromSeconds(Math.Max(1, Math.Round((r.due - DateTime.UtcNow).TotalSeconds)))) + " left.")).ToArray()));
             break;
         case "volume":
             Answer("Volume at " + Butler.SetVolume(s.number) + " percent.");
@@ -1205,32 +1310,84 @@ partial class Aster
             Butler.Media(s.number);
             Answer("Done.");
             break;
+        case "answer":
+            Answer(s.text);
+            break;
+        case "version":
+            Answer("This is Aster version " + Build.Version + ".");
+            break;
+        case "check":
+            State("Checking for updates", true);
+            Answer(await CheckUpdate(false));
+            break;
+        case "upgrade":
+            State("Checking for updates", true);
+            if (update == null)
+            {
+                var said = await CheckUpdate(false);
+                if (update == null)
+                {
+                    Answer(said);
+                    break;
+                }
+            }
+            State("Downloading Aster " + update.version, true);
+            await InstallUpdate(ct, true);
+            break;
+        case "window":
+        {
+            var target = last;
+            if (!Handy.Usable(target) || target == self)
+                throw new Exception("There is no window to change. Click the window first.");
+            if (Elevation.Blocked(target))
+                throw new Exception("That window runs as administrator, so Windows does not let Aster change it.");
+            var name = Desktop.Title(target);
+            await Task.Run(() => Handy.Window(s.text, target), ct);
+            if (s.text == "close")
+            {
+                for (int i = 0; i < 12 && Handy.Exists(target); i++)
+                    await Task.Delay(100, ct);
+                Answer(Handy.Exists(target) ? "It is still open. It may be asking about unsaved work." : "Closed.");
+            }
+            else
+                Answer("Done.");
+            Log("Executed", s.text + " · " + name);
+            break;
+        }
+        case "desktop":
+            Handy.Desktop();
+            Answer("Here is your desktop.");
+            break;
+        case "lock":
+            Answer("Locking the computer.");
+            if (!Handy.LockWorkStation())
+                throw new Exception("Windows did not lock the computer.");
+            break;
+        case "shot":
+        {
+            ui.Hide();
+            halo.Set(false);
+            await Task.Delay(220, ct);
+            string file;
+            try
+            {
+                file = await Task.Run(() => Handy.Screenshot(), ct);
+            }
+            finally
+            {
+                Show();
+            }
+            Log("Executed", "Saved " + file);
+            Answer("Screenshot saved in your Pictures folder, under Screenshots.");
+            break;
+        }
         }
     }
     void Remind(Butler.Skill s)
     {
-        var timer = new DispatcherTimer { Interval = s.span };
-        timer.Tick += (o, e) =>
-        {
-            timer.Stop();
-            timers.Remove(timer);
-            due.Remove(timer);
-            if (closing)
-                return;
-            var text = s.note == "" ? "Your " + Butler.Span(s.span) + " timer is done." : "A reminder: " + s.note + ".";
-            if (prefs.jarvis)
-                text = Butler.Sir(text);
-            Emit("toast", new { text, kind = "ok" });
-            tray.Balloon("Aster", text);
-            Speech.Cue();
-            if (!capturing)
-            {
-                var spoken = Speak(text);
-            }
-        };
-        due[timer] = DateTime.Now + s.span;
-        timers.Add(timer);
-        timer.Start();
+        reminders.Add(new Reminder { note = s.note, length = Butler.Span(s.span), clock = s.at != null,
+                                     due = s.at != null ? s.at.Value.ToUniversalTime() : DateTime.UtcNow + s.span });
+        SaveReminders();
     }
     async void Start(string text, bool byVoice = false, bool inspect = false, bool afterWake = false)
     {
@@ -1275,6 +1432,19 @@ partial class Aster
                                    text.Length + " chars");
 
             var skill = Butler.Find(text);
+            if (skill != null && skill.kind == "again")
+            {
+                if (lastGoal == null)
+                {
+                    Answer("There is nothing to repeat yet.");
+                    return;
+                }
+                text = lastGoal;
+                Log("You", text);
+                skill = Butler.Find(text);
+            }
+            lastGoal = text;
+            answered = null;
             if (skill != null && !(inspect && skill.Acts))
             {
                 await Perform(skill, ct);
@@ -1314,7 +1484,7 @@ partial class Aster
             var step = Desktop.Parse(text);
             // "Open X and ..." opens X right away, so the model starts with the app already on screen.
             string opened = null;
-            var lead = Regex.Match(text, @"^(?:please\s+)?(?:open|launch|start)\s+(.{2,40}?)\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+)\S",
+            var lead = Regex.Match(text, @"^(?:please\s+)?(?:open|launch|start)\s+(.{2,40}?)\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+|\s+to\s+(?=(?:write|type|draw|make|create|calculate|work|search|play|find|check)\b))\S",
                                    RegexOptions.IgnoreCase);
             if (lead.Success && !prefs.strict && planner != null)
             {
@@ -1343,6 +1513,13 @@ partial class Aster
                 return;
             }
             await Operate(text, opened != null ? null : step, ct, false, opened);
+            if (answered != null)
+            {
+                past.Add(new[] { text, answered });
+                if (past.Count > 3)
+                    past.RemoveAt(0);
+                pastAt = DateTime.Now;
+            }
         }
         catch (Exception e)
         {
