@@ -40,6 +40,7 @@ partial class Aster
         public bool trayHint { get; set; }
         public bool stay { get; set; }
         public bool updates { get; set; }
+        public bool memory { get; set; }
         public int idle { get; set; }
         public string sensitivity { get; set; }
         public string voice { get; set; }
@@ -54,11 +55,13 @@ partial class Aster
             commands = true;
             stay = true;
             updates = true;
+            memory = true;
             idle = 5;
             sensitivity = "normal";
         }
     }
     Preferences prefs;
+    Recall recall = new Recall(null);
     string bookmarksFile = Path.Combine(Local.Root, "commands.json");
     System.Collections.Generic.List<string> saved = new System.Collections.Generic.List<string>();
     class Command
@@ -67,6 +70,8 @@ partial class Aster
         public string text { get; set; }
         public int id { get; set; }
         public string url { get; set; }
+        // The memory an edit or a deletion is about.
+        public string was { get; set; }
         public string model { get; set; }
         public string key { get; set; }
         public bool forget { get; set; }
@@ -126,7 +131,7 @@ partial class Aster
     {
         var mics = Microphone.Devices();
         Emit("settings",
-             new { prefs, saved, voices, mics, endpoint, model, hasKey = secret != "", local = Local.Installed,
+             new { prefs, saved, memories = recall.Items, voices, mics, endpoint, model, hasKey = secret != "", local = Local.Installed,
                    mode = planner == null   ? "Windows"
                           : planner.Managed ? Catalog.Model.Label
                                             : planner.url.Host,
@@ -241,6 +246,8 @@ partial class Aster
                 if (ready)
                     return;
                 ready = true;
+                if (workflow == null)
+                    recall = new Recall(Path.Combine(Local.Root, "memory.json"));
                 SendPreferences();
                 State("Ready");
                 lastEar = "";
@@ -441,6 +448,28 @@ partial class Aster
                 saved = nextSaved;
                 Emit("bookmarks", saved);
                 break;
+            case "memoryAdd":
+            case "memoryEdit":
+            case "memoryRemove":
+            case "memoryClear":
+            {
+                string no = null;
+                if (c.action == "memoryAdd")
+                {
+                    var said = recall.Add(c.text);
+                    no = said.StartsWith("I'll") ? null : said;
+                }
+                else if (c.action == "memoryEdit")
+                    no = recall.Edit(c.was, c.text);
+                else if (c.action == "memoryRemove")
+                    recall.Remove(c.was);
+                else
+                    recall.Clear();
+                Emit("memories", recall.Items);
+                if (no != null)
+                    Emit("toast", new { text = no, kind = "error" });
+                break;
+            }
             case "viewMode":
                 viewMode = c.id == 1;
                 break;

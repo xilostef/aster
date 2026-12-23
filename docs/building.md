@@ -23,6 +23,8 @@ Set `ASTER_PORT` to run a development copy, with its own model server, next to a
 
 `Aster.exe --look <file> "<goal>=><right control>"` saves the current screen and its list of controls. `Aster.exe --decide <folder> <rounds>` asks the model for its next step on each saved screen, with and without the list, and clicks nothing. Results are in [model-test.md](model-test.md).
 
+`Aster.exe --ask <folder> <rounds>` puts each line of `questions.txt` in that folder to the model, together with a screen saved there by `--look`, in the normal and the Jarvis manner, and writes `ask.log`. It clicks nothing. Facts in an optional `memories.txt` are used as in the app. Use it after changing what the model is told about Aster.
+
 ## Parts by others
 
 The app uses .NET Framework 4.8, Windows Runtime voices, a C++17 controller, and its own copy of Python 3.13 for the voice. Setup also places Microsoft’s Visual C++ runtime files next to the programs that need them. They come from the [msvc-runtime](https://pypi.org/project/msvc-runtime/) package and stay under Microsoft’s terms. Third-party components have their own terms. Sources include [Qwen GGUF](https://huggingface.co/unsloth/Qwen3.5-27B-GGUF), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), [Piper](https://github.com/OHF-Voice/piper1-gpl) and [Northern English male](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/northern_english_male/medium), trained on [OpenSLR 83](https://www.openslr.org/83/) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

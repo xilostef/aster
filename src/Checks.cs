@@ -673,8 +673,71 @@ class Checks
         Check(System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString() == Build.Full && Build.Full.StartsWith(Build.Version + "."),
               "one version everywhere");
     }
+    static void TestRecall()
+    {
+        Func<string, string> kind = t => { var k = Butler.Find(t); return k == null ? "" : k.kind + (k.note == "" ? "" : ":" + k.note); };
+        foreach (var p in new[] {
+                     new[] { "Remember that my project folder is D:\\Work.", "remember:my project folder is D:\\Work" }, new[] { "please remember I use Edge for School", "remember:I use Edge for School" },
+                     new[] { "don't forget that my sister is Ana", "remember:my sister is Ana" }, new[] { "What do you remember?", "recall" },
+                     new[] { "do you remember my project folder?", "recall:my project folder" }, new[] { "Forget my project folder.", "forget:my project folder" },
+                     new[] { "forget everything", "forgetall" }, new[] { "forget it", "" }, new[] { "remember this", "" }, new[] { "remember to call Mom", "answer" },
+                     new[] { "Open Paint and remember the colour", "" }, new[] { "remind me in an hour to remember that", "timer:remember that" } })
+            Check(kind(p[0]) == p[1], "memory phrase: " + p[0] + " → " + kind(p[0]));
+        foreach (var t in new[] { "my password is hunter2", "my card is 4111 1111 1111 1111", "my pin is 1234", "the api key is abc", "" })
+            Check(Recall.Refuse(t) != null, "not remembered: " + t);
+        foreach (var t in new[] { "my password manager is Bitwarden", "my phone number is 555 123 4567", "I pin Paint to the taskbar", "my order was 1234567890123" })
+            Check(Recall.Refuse(t) == null, "may be remembered: " + t);
+        var file = Path.Combine(Path.GetTempPath(), "aster-memory-" + Guid.NewGuid().ToString("N") + ".json");
+        var damaged = Path.ChangeExtension(file, ".damaged.json");
+        try
+        {
+            var r = new Recall(file);
+            Check(r.Add("my project folder is " + Path.GetTempPath().TrimEnd('\\')).StartsWith("I'll remember that your project folder is "), "a memory is read back");
+            r.Add("my name is Sam");
+            r.Add("I write my English essays in Word");
+            r.Add("my school page is https://example.com/a");
+            Check(r.Add("My name is Sam").StartsWith("I already") && r.Items.Length == 4, "nothing is remembered twice");
+            Check(new Recall(file).Items.SequenceEqual(r.Items), "memories survive a restart");
+            Func<string, int> match = t => r.Match(t).Length;
+            Check(match("How many files are in my project folder?") == 1 && match("type my name") == 1 && match("start an essay") == 1 &&
+                      match("Only answer from the visible screen. Return done or ask, never take actions. Request: what is my name") == 1, "fitting memories are found");
+            foreach (var t in new[] { "How many files are in my Downloads folder?", "Open Paint and draw a house", "What is the name of this window?", "" })
+                Check(match(t) == 0, "no memory fits: " + t);
+            Check(r.Place("Open my project folder.") == Path.GetTempPath().TrimEnd('\\') && r.Place("open my school page") == "https://example.com/a" &&
+                      r.Place("open my name") == null && r.Place("delete my project folder") == null && r.Place("open my project folder and delete all") == null,
+                  "remembered places open directly");
+            r.Add("my share is \\\\server\\x");
+            Check(r.Place("open my share") == null, "a network folder is not opened directly");
+            Check(r.Add("my name is Alex").Contains("Before, it was: your name is Sam") && r.Items.Count(x => x.StartsWith("my name")) == 1, "a new value replaces the old one");
+            Check(r.Edit("my name is Alex", "my password is x") != null && r.Edit("my name is Alex", "my name is Kim") == null && r.Items.Contains("my name is Kim"), "memories can be edited, but not into secrets");
+            r.Remove("my name is Kim");
+            Check(!new Recall(file).Items.Contains("my name is Kim"), "a deleted memory is gone from the file");
+            for (int i = 0; i < 110; i++)
+                r.Add("fact " + i);
+            Check(r.Items.Length == Recall.Most && r.Add("one more").Contains("full"), "memory has a limit");
+            r.Clear();
+            Check(new Recall(file).Items.Length == 0, "everything can be forgotten");
+            File.WriteAllText(file, "{broken");
+            Check(new Recall(file).Items.Length == 0 && File.ReadAllText(damaged) == "{broken", "a damaged file is set aside");
+        }
+        finally
+        {
+            File.Delete(file);
+            File.Delete(damaged);
+        }
+        Check(Recall.Note(new string[0]) == "" && Recall.You("I'm left-handed and my PC is mine") == "you are left-handed and your PC is yours", "facts are said back to the user");
+    }
     static void TestHandy()
     {
+        foreach (var t in new[] { "Who made you?", "I made you", "Hey Aster, who are you", "What is Aster?", "who is xilostef", "Jarvis, what do you think of your creator?",
+                                  "Only answer from the visible screen. Return done or ask, never take actions. Request: Who made you?" })
+            Check(Butler.Facts(t, "", true).Contains("xilostef made you."), "told who it is: " + t);
+        foreach (var t in new[] { "Open Paint and draw a house", "Can you open Paint?", "Aster, could you please open Paint", "How many files are in Downloads?", "No, I did" })
+            Check(Butler.Facts(t, "", true) == "", "a plain task gets no extra text: " + t);
+        Check(Butler.Facts("No, I did.", "Who made you?", true) != "" && Butler.Facts("Open Paint", "Who made you?", true) == "", "a reply about Aster is still about Aster");
+        Check(Butler.Facts("What AI model do you use?", "", true).Contains(Local.Model) && !Butler.Facts("What AI model do you use?", "", false).Contains("Qwen") &&
+                  !Butler.Facts("Who made you?", "", true).Contains("Qwen"),
+              "the local model is named only when asked");
         Func<string, string> answer = t => { var k = Butler.Find(t); return k == null ? null : k.kind == "answer" ? k.text : "[" + k.kind + (k.text == "" ? "" : " " + k.text) + "]"; };
         foreach (var pair in new[] {
                      new[] { "What is 17 times 26?", "That is 442." }, new[] { "15% of 80", "That is 12." }, new[] { "calculate (2 + 3) * 4.5", "That is 22.5." },
@@ -1158,6 +1221,7 @@ class Checks
             TestMarks();
             TestWelcome();
             TestHandy();
+            TestRecall();
                 TestLauncher();
                 TestCommands();
                 TestLines();

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4 (2026-12-23)
+
+**New**
+
+- Long-term memory. Say "remember that my project folder is D:\Work", and later "open my project folder". Ask "what do you remember?", or say "forget my project folder". Aster remembers only what you ask it to, on your PC, and you can read, edit and delete it in Settings → Memory.
+
+**Fixed**
+
+- Aster knows what it is and that xilostef made it. It used to name Google or Alibaba as its maker, praise their engineers, and disagree when its maker said so.
+
 ## 1.3 (2026-12-23)
 
 **New**

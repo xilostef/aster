@@ -20,8 +20,9 @@ function later(type, data, ms = 30) { setTimeout(() => fire(type, data), ms); }
 const usage = { app: '212 MB', cpu: '3.4 s CPU since start', server: '1,204 MB RAM', model: 'Loaded · sleeps after 5 idle min',
   gpu: '19,712 / 24,564 MB VRAM · 3% load', voice: 'Hey Jarvis (openWakeWord) · Whisper large-v3-turbo, loaded',
   latency: '2.31 s model · 2.92 s per step (14 steps)', logs: 'C:\\Aster\\logs' };
-const demoSettings = { prefs: { strict: false, jarvis: false, dock: true, talk: true, wake: true, pin: false, vision: true, reduce: false, tray: true, stay: true, updates: true,
+const demoSettings = { prefs: { strict: false, jarvis: false, dock: true, talk: true, wake: true, pin: false, vision: true, reduce: false, tray: true, stay: true, updates: true, memory: true,
   idle: 5, sensitivity: 'normal', voice: 'en-GB · Northern English male  /  Piper', mic: 'Microphone (Chat-Audeze Maxwell)' },
+  memories: ['my project folder is D:\\Work', 'I write my English essays in Word'],
   saved: ['Open Calculator and calculate 17 times 26.', 'Summarize the visible page in three bullets.'],
   voices: ['en-GB · Northern English male  /  Piper', 'en-US · Microsoft David'], mics: ['Windows default', 'Microphone (Chat-Audeze Maxwell)', 'CABLE Output (VB-Audio Virtual)'],
   endpoint: 'http://127.0.0.1:18647/v1/chat/completions', model: 'Qwen3.5-27B', hasKey: false, local: true, mode: 'Qwen3.5 27B', managed: true,
@@ -53,6 +54,7 @@ window.scene = scene => {
   if (scene === 'update') { fire('update', demoUpdate); document.getElementById('version').click(); }
   if (scene === 'updaterow') { fire('update', demoUpdate); document.getElementById('version'); document.querySelector('[data-cmd=settings]').click(); setTimeout(() => drawSettings(3), 200); }
   if (scene === 'finished') { fire('compact', true); fire('begin', 'open Paint and draw a house'); fire('log', { label: 'Opened', msg: 'Paint' }); fire('log', { label: 'Executed', msg: 'house   ·   DRAW   5 shapes' }); fire('log', { label: 'Aster', msg: 'Paint is open and a house with a roof, two windows and a door has been drawn.' }); fire('finish', 'Completed'); }
+  if (scene === 'memory') { document.querySelector('[data-cmd=settings]').click(); setTimeout(() => drawSettings(4), 200); }
   if (scene === 'settings') { document.querySelector('[data-cmd=settings]').click(); }
   if (scene.startsWith('setup')) {
     const base = { state: 'choose', model: 'Qwen3.5 27B', folder: 'C:\\Users\\you\\AppData\\Local\\Aster Models', need: 19.98e9, free: 412e9, total: 19.98e9, done: 0, part: '', speed: 0, left: -1, error: '', checking: false, card: 'NVIDIA GeForce RTX 4090, 24 GB', cardProblem: '', folderProblem: '' };
@@ -71,7 +73,7 @@ page = html.replace("/*APP_CSS*/", css).replace("<script>/*APP_JS*/</script>", s
 page = page.replace("default-src 'none'", "default-src 'self'")
 out = root / "dist"
 out.mkdir(exist_ok=True)
-for scene in ["home", "listening", "running", "done", "review", "settings", "compact", "error", "narrow", "admin", "command", "update", "updaterow", "setup", "setup-loading", "setup-paused", "setup-error", "setup-nocard", "setup-checking", "setup-ready", "finished"]:
+for scene in ["home", "listening", "running", "done", "review", "settings", "memory", "compact", "error", "narrow", "admin", "command", "update", "updaterow", "setup", "setup-loading", "setup-paused", "setup-error", "setup-nocard", "setup-checking", "setup-ready", "finished"]:
     (out / ("preview-" + scene + ".html")).write_text(page.replace("location.hash.slice(1) || 'home'", repr(scene)),
                                                       encoding="utf-8")
 print(out)

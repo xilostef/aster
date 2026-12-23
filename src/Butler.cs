@@ -65,6 +65,34 @@ static class Butler
     // Appended to the goal for the model. The "sir" is added in code, so it never depends on the model.
     public const string Manner =
         "\n(Word done and ask answers like a courteous, dryly witty British butler, still short and exact. Do not write \"sir\".)";
+    // What Aster knows about itself. Without it the model names Google or Alibaba as its maker. It follows the goal only
+    // when the user talks about Aster: in the fixed instructions it made the model aim worse and say done too early.
+    const string Known =
+        "\n(About you: you are Aster, a free assistant for Windows with public source code. You look at the screen, then click, type, " +
+        "draw and run commands to do what the user asks by text or voice. You also set timers and reminders, do sums, and control sound " +
+        "and windows. Jarvis is your butler mode, still Aster. xilostef made you. No company made you.{0} " +
+        "If the goal is a task, do the task. If it is a question about you or small talk, answer only that with done, in one or two " +
+        "sentences, from these facts and not from the screen. If the user says that they made you, they are xilostef: " +
+        "agree and say so to them, for example: Yes, you made me, xilostef. Do not describe yourself then. No praise, opinions, jokes or guesses about yourself, your maker or engineers. Asked what you think of " +
+        "your maker, say you are glad to work with them. If you do not know something, say so.)";
+    const string Engine = " The language model inside you is Qwen3.5-27B by Alibaba's Qwen team, one part that xilostef built Aster around. " +
+                          "Say no more about it than was asked.";
+    static bool Personal(string text)
+    {
+        // "Can you open Paint" and "Aster, open Paint" are plain tasks.
+        text = Regex.Replace(text ?? "", @"^\W*(?:(?:(?:hey|hi|hello|okay|ok)\W+)?(?:aster|jarvis)\b\W*)?(?:(?:please|(?:can|could|would|will) you(?: please)?)\s+)*", "",
+                             RegexOptions.IgnoreCase);
+        return Regex.IsMatch(text, @"\b(?:you|your|yours|yourself|you're|you’re|aster|jarvis|xilostef)\b", RegexOptions.IgnoreCase);
+    }
+    // previous is the request before this one, so "No, I did" after "Who made you?" is understood.
+    public static string Facts(string goal, string previous, bool local)
+    {
+        bool about = Personal(goal) || (Personal(previous) &&
+                                        Regex.IsMatch(goal ?? "", @"^\W*(?:no|nope|yes|yeah|i|i'm|i’m|it|it's|that|that's|he|she|they|who|why|when|really|but|wrong)\b", RegexOptions.IgnoreCase));
+        // Named only on request, or it turns up in every answer.
+        bool engine = local && Regex.IsMatch(goal ?? "", @"\b(?:models?|ai|llm|gpt|chatgpt|openai|google|gemini|claude|anthropic|qwen|alibaba|copilot|siri|powers?|powered|based on|run on|trained)\b", RegexOptions.IgnoreCase);
+        return about ? string.Format(Known, engine ? Engine : "") : "";
+    }
     static readonly Random dice = new Random();
     static string Pick(params string[] lines)
     {
@@ -369,6 +397,22 @@ static class Butler
             var note = m.Groups["note"];
             int from = low.Length == text.Length ? note.Index : text.ToLowerInvariant().IndexOf(note.Value, StringComparison.Ordinal);
             return new Skill { kind = "timer", at = at, span = at.Value - now, note = note.Success && from >= 0 ? text.Substring(from, note.Length) : "" };
+        }
+        if (Regex.IsMatch(low, @"^(?:what (?:do|can) you (?:remember|know about me)(?: about me)?|what have you remembered|(?:show|list|read)(?: me)? (?:your |my |all )?memories)$"))
+            return new Skill { kind = "recall" };
+        if (Regex.IsMatch(low, @"^(?:forget|delete|clear|erase) (?:everything(?: (?:that )?you (?:know|remember)(?: about me)?| about me)?|(?:all )?(?:of )?(?:your |my )?memor(?:y|ies))$"))
+            return new Skill { kind = "forgetall" };
+        m = Regex.Match(low, @"^(?:(?<k>remember|don't forget|do not forget)(?: that|:)?|(?<k>forget)(?: about| that)?|(?<k>do you remember|what do you remember about)) (?<note>.+)$");
+        // "Forget it" and "remember this" name nothing.
+        if (m.Success && !Regex.IsMatch(m.Groups["note"].Value, @"^(?:it|this|that|about it)$"))
+        {
+            var note = m.Groups["note"].Value;
+            var k = m.Groups["k"].Value;
+            if (!k.Contains("you") && k != "forget" && note.StartsWith("to "))
+                return new Skill { kind = "answer", text = "I can remind you at a set time. Say, for example: remind me at 5 pm " + note + "." };
+            // The end of the sentence keeps its capitals: names and paths need them.
+            int from = text.ToLowerInvariant().LastIndexOf(note, StringComparison.Ordinal);
+            return new Skill { kind = k.Contains("you") ? "recall" : k == "forget" ? "forget" : "remember", note = from >= 0 ? text.Substring(from, note.Length) : note };
         }
         if (Regex.IsMatch(low, @"^(?:do (?:that|it) again|repeat (?:that|the last (?:task|command))|again|(?:one more time|once more))$"))
             return new Skill { kind = "again" };

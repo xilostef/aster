@@ -10,6 +10,8 @@
 /control.txt
 /wake-off.txt
 /reminders.json
+/memory.json
+/memory.damaged.json
 /results*.txt
 /dist
 /voice*.txt

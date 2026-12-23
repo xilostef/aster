@@ -25,6 +25,7 @@ Type it, press F9 and speak, or say "Hey Aster" first. Prefer a butler? Turn on 
 - **It uses the apps you already have.** It looks at the screen, then clicks, types, drags and draws. No plugins.
 - **It is private by design.** The AI, speech recognition and voice run on your PC. It does not keep the screenshots and speech it works from.
 - **It asks first.** Sending, deleting, paying and similar steps wait for your OK, and so do changes in Windows Settings that you did not ask for.
+- **It remembers what you tell it.** "Remember that my project folder is D:\Work." Nothing else is kept, and you can delete it any time.
 - **It is quick with small things.** Timers, reminders, sums, volume, media keys and opening apps work at once, even without the AI model.
 - **You can read all of it.** The full source is here.
 

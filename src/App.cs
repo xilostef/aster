@@ -182,6 +182,8 @@ partial class Aster
             return Practice.Look(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--decide")
             return Practice.Decide(args[1], int.Parse(args[2]));
+        if (args.Length == 3 && args[0] == "--ask")
+            return Practice.Ask(args[1], int.Parse(args[2]));
         if (args.Length == 3 && args[0] == "--fetch")
             return Fetch.Run(args[1], args[2]);
         bool background = args.Contains("--background"), recovered = args.Contains("--recovered");
@@ -640,7 +642,15 @@ partial class Aster
             var acknowledged = Speak(Butler.Acknowledge());
         }
         if (server != null)
-            server.Manner = prefs.jarvis ? Butler.Manner : "";
+            server.Manner = (prefs.jarvis ? Butler.Manner : "") +
+                            Butler.Facts(goal, pastAt > DateTime.Now.AddMinutes(-20) && past.Count > 0 ? past[past.Count - 1][0] : "", server.Managed);
+        // Memories stay on this PC, so another vision server never gets them.
+        var known = server != null && server.Managed && prefs.memory ? recall.Match(goal) : new string[0];
+        if (known.Length > 0)
+        {
+            server.Manner += Recall.Note(known);
+            Log("Memory", string.Join("\n", known));
+        }
         var memory = new TaskMemory();
         if (pastAt > DateTime.Now.AddMinutes(-20))
             memory.Before = TaskMemory.Earlier(past);
@@ -1288,6 +1298,45 @@ partial class Aster
         case "thanks":
             Answer(Butler.Thanks(prefs.jarvis));
             break;
+        case "remember":
+            Answer(prefs.memory ? recall.Add(s.note) : "Memory is off. You can turn it on in Settings, under Memory.");
+            Emit("memories", recall.Items);
+            break;
+        case "recall":
+        {
+            var known = s.note == "" ? null : recall.Match(s.note);
+            Answer(known == null ? recall.Tell() : known.Length == 0 ? "I do not remember anything about that." : "I remember that " + string.Join("; ", known.Select(Recall.You)) + ".");
+            break;
+        }
+        case "forget":
+        {
+            var exact = recall.Items.Where(x => x.Equals(s.note, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var known = exact.Length > 0 ? exact : recall.Match(s.note, Recall.Most);
+            if (known.Length == 1)
+            {
+                recall.Remove(known[0]);
+                Emit("memories", recall.Items);
+                Answer("Forgotten: " + Recall.You(known[0]) + ".");
+            }
+            else
+                Answer(known.Length == 0 ? "I do not remember anything about that."
+                                         : "That fits " + known.Length + " memories: " + string.Join("; ", known.Take(3).Select(Recall.You)) + ". Say which one, or delete it in Settings, under Memory.");
+            break;
+        }
+        case "forgetall":
+        {
+            int n = recall.Items.Length;
+            if (n == 0)
+            {
+                Answer("I do not remember anything yet.");
+                break;
+            }
+            await Review("Forget everything?", (n == 1 ? "1 memory" : n + " memories") + " will be deleted. This cannot be undone.", null, null, ct, null, null, "Forget everything");
+            recall.Clear();
+            Emit("memories", recall.Items);
+            Answer("I have forgotten everything you asked me to remember.");
+            break;
+        }
         case "date":
             Answer("It is " + DateTime.Now.ToString("dddd, MMMM d") + ".");
             break;
@@ -1487,7 +1536,17 @@ partial class Aster
             // The user named the address, so it opens without another question unless every action is reviewed.
             string opened = null;
             bool more;
-            var url = Site(text, out more);
+            var place = prefs.memory && !text.StartsWith(">") ? recall.Place(text) : null;
+            if (place != null && !place.StartsWith("https:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (prefs.strict)
+                    await Review("Open this folder?", place, null, null, ct);
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + place + "\"") { UseShellExecute = true });
+                Log("Opened", place);
+                Answer("Opened " + Recall.You(text.Substring(text.IndexOf("my ", StringComparison.OrdinalIgnoreCase)).TrimEnd('.', '!', '?', ' ')) + ".");
+                return;
+            }
+            var url = Site(place != null ? "open " + place : text, out more);
             if (url != null)
             {
                 if (prefs.strict)

@@ -25,7 +25,7 @@ static class Setup
     };
     static readonly string[] SourceFiles = { "voice.py", "ear.py" };
     static readonly string[] Preferences = {
-        "preferences.json", "commands.json", "microphone.txt", "control.txt", "wake-off.txt", "reminders.json", "setup.json"
+        "preferences.json", "commands.json", "microphone.txt", "control.txt", "wake-off.txt", "reminders.json", "setup.json", "memory.json", "memory.damaged.json"
     };
 
     [STAThread]

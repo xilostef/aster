@@ -2,11 +2,11 @@
 
 How everything works. New here? Start with the [README](../README.md).
 
-[Install and set up](#install-and-set-up) · [Using the workspace](#using-the-workspace) · [Drawing, dragging and writing](#drawing-dragging-and-writing) · [Follow-ups](#follow-ups) · [Start with your voice](#start-with-your-voice) · [Jarvis mode](#jarvis-mode) · [Instant skills](#instant-skills) · [Microphone and approvals](#microphone-and-approvals) · [Commands](#commands) · [Long tasks](#long-tasks) · [Local commands](#local-commands) · [The built-in model](#the-built-in-model) · [Another vision server](#another-vision-server) · [Updates](#updates) · [Diagnostics](#diagnostics) · [Privacy and limits](#privacy-and-limits)
+[Install and set up](#install-and-set-up) · [Using the workspace](#using-the-workspace) · [Drawing, dragging and writing](#drawing-dragging-and-writing) · [Follow-ups](#follow-ups) · [Memory](#memory) · [Start with your voice](#start-with-your-voice) · [Jarvis mode](#jarvis-mode) · [Instant skills](#instant-skills) · [Microphone and approvals](#microphone-and-approvals) · [Commands](#commands) · [Long tasks](#long-tasks) · [Local commands](#local-commands) · [The built-in model](#the-built-in-model) · [Another vision server](#another-vision-server) · [Updates](#updates) · [Diagnostics](#diagnostics) · [Privacy and limits](#privacy-and-limits)
 
 ## Install and set up
 
-Run **Aster-Setup-1.3.exe** from the [latest release](https://github.com/xilostef/aster/releases/latest). It installs for the current user into `%LOCALAPPDATA%\Programs\Aster`, without administrator rights. It adds a Start menu entry and an Apps & features entry. Uninstall from Apps & features. The model folder is kept. The interface needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes. Installer options: `--target <folder>`, `--no-register` and `--quiet`.
+Run **Aster-Setup-1.4.exe** from the [latest release](https://github.com/xilostef/aster/releases/latest). It installs for the current user into `%LOCALAPPDATA%\Programs\Aster`, without administrator rights. It adds a Start menu entry and an Apps & features entry. Uninstall from Apps & features. The model folder is kept. The interface needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes. Installer options: `--target <folder>`, `--no-register` and `--quiet`.
 
 **First start.** Aster shows your graphics card, the download size (about 20 GB) and the folder. Nothing is downloaded until you press **Set up Aster**. You can pause, close the window (the download goes on in the tray) or quit. After a restart, press **Continue**; finished parts are not downloaded again. Every part is checked against a fixed SHA-256 checksum. When the model answers, Aster offers a first task.
 
@@ -37,6 +37,12 @@ After a task the compact panel stays small, so the result is not covered. The ex
 ## Follow-ups
 
 Aster remembers the last three screen tasks and their answers for 20 minutes, in memory only, so “now add a sun next to it” works. **New task** (Ctrl+N) forgets them.
+
+## Memory
+
+Say “remember that my project folder is D:\Work” and Aster still knows it after a restart. “What do you remember?”, “do you remember my project folder?”, “forget my project folder” and “forget everything” (asks first) work without the AI model. “Open my project folder” opens a remembered folder or https address at once.
+
+Aster remembers only what you ask it to, never something it saw on the screen. A memory is used when your request shares a telling word with it, and the task shows which one. Settings → Memory lists up to 100 of them to read, edit or delete, and has the off switch. They are plain text in memory.json, updates keep them, and they go only to the built-in model. Aster refuses what looks like a password, card number or other secret, but it cannot recognise all of them. A memory never replaces an approval.
 
 ## Start with your voice
 

@@ -42,6 +42,10 @@ static class Practice
             {
                 Local.Load(CancellationToken.None).GetAwaiter().GetResult();
                 var planner = new Planner(Local.Url, Local.Model, "");
+                // With memories.txt every goal carries those facts, to see whether memory makes the model aim worse.
+                var facts = Path.Combine(folder, "memories.txt");
+                if (File.Exists(facts))
+                    planner.Manner = Recall.Note(File.ReadAllLines(facts));
                 foreach (var list in new[] { false, true })
                 {
                     int good = 0, all = 0;
@@ -50,9 +54,7 @@ static class Practice
                         foreach (var path in Directory.GetFiles(folder, "*.json").OrderBy(p => p))
                         {
                             var saved = new JavaScriptSerializer().Deserialize<Saved>(File.ReadAllText(path));
-                            var marks = saved.marks.Select(m => new Mark { name = m[0], role = m[1], state = m[2],
-                                                                           box = new Rectangle(int.Parse(m[3]), int.Parse(m[4]), int.Parse(m[5]), int.Parse(m[6])) }).ToList();
-                            marks = Marks.Clean(marks, new Rectangle(0, 0, 9999, 9999));
+                            var marks = Read(saved);
                             var right = marks.Where(m => saved.right.Contains(m.name)).ToArray();
                             var watch = Stopwatch.StartNew();
                             string said;
@@ -77,6 +79,76 @@ static class Practice
                         }
                     log.WriteLine("== " + (list ? "with list" : "without list") + ": " + good + " of " + all + ", " + Math.Round(ms / Math.Max(1, all)) + " ms each");
                 }
+                return 0;
+            }
+            catch (Exception e)
+            {
+                log.WriteLine("failed: " + e);
+                return 1;
+            }
+            finally
+            {
+                Local.Close();
+            }
+    }
+    static List<Mark> Read(Saved saved)
+    {
+        return Marks.Clean(saved.marks.Select(m => new Mark { name = m[0], role = m[1], state = m[2],
+                                                              box = new Rectangle(int.Parse(m[3]), int.Parse(m[4]), int.Parse(m[5]), int.Parse(m[6])) }).ToList(),
+                           new Rectangle(0, 0, 9999, 9999));
+    }
+    // Aster.exe --ask <folder> <rounds> puts the lines of questions.txt to the model, in both manners, and writes ask.log.
+    // A line sees the answers before it, as in the app. An empty line starts over.
+    // The screen is the first one saved there with --look, and nothing is clicked.
+    public static int Ask(string folder, int rounds)
+    {
+        using (var log = new StreamWriter(Path.Combine(folder, "ask.log")) { AutoFlush = true })
+            try
+            {
+                Local.Load(CancellationToken.None).GetAwaiter().GetResult();
+                var planner = new Planner(Local.Url, Local.Model, "");
+                var screen = Directory.GetFiles(folder, "*.json").OrderBy(p => p).First();
+                var marks = Read(new JavaScriptSerializer().Deserialize<Saved>(File.ReadAllText(screen)));
+                // Optional facts, one per line, matched to each question as in the app.
+                var recall = new Recall(null);
+                var facts = Path.Combine(folder, "memories.txt");
+                foreach (var fact in File.Exists(facts) ? File.ReadAllLines(facts) : new string[0])
+                    recall.Add(fact);
+                foreach (var jarvis in new[] { false, true })
+                    for (int round = 1; round <= rounds; round++)
+                    {
+                        log.WriteLine("== " + (jarvis ? "Jarvis" : "Aster") + ", round " + round);
+                        var past = new List<string[]>();
+                        foreach (var line in File.ReadAllLines(Path.Combine(folder, "questions.txt")))
+                        {
+                            if (line.Trim() == "")
+                            {
+                                past.Clear();
+                                log.WriteLine();
+                                continue;
+                            }
+                            var memory = new TaskMemory { Before = TaskMemory.Earlier(past) };
+                            memory.Observe();
+                            string said;
+                            using (var f = new Frame(new Bitmap(Path.ChangeExtension(screen, ".png"))))
+                                try
+                                {
+                                    planner.Manner = (jarvis ? Butler.Manner : "") + Butler.Facts(line, past.Count > 0 ? past[past.Count - 1][0] : "", true) + Recall.Note(recall.Match(line));
+                                    var s = planner.NextLocal(f, marks, line, memory.Context, CancellationToken.None, 1280,
+                                                              Stopwatch.StartNew()).GetAwaiter().GetResult();
+                                    said = s.op + ": " + s.arg;
+                                    if (s.op == "done")
+                                        past.Add(new[] { line, jarvis ? Butler.Sir(s.arg) : s.arg });
+                                    if (past.Count > 3)
+                                        past.RemoveAt(0);
+                                }
+                                catch (Exception e)
+                                {
+                                    said = "error " + e.GetBaseException().Message;
+                                }
+                            log.WriteLine(line + "\n    " + said.Replace('\n', ' '));
+                        }
+                    }
                 return 0;
             }
             catch (Exception e)

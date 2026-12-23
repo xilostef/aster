@@ -375,7 +375,7 @@ function mini()
         return box.append(node('p', '', 'Executed steps appear here'));
     for (const e of shown.slice(-40))
     {
-        const good = [ 'Executed', 'Ran', 'Opened', 'Model ready' ].includes(e.label);
+        const good = [ 'Executed', 'Ran', 'Opened', 'Model ready', 'Memory' ].includes(e.label);
         const line = node('div', e.label === 'Aster' ? 'said' : good ? '' : 'warn');
         line.title = e.label + ': ' + e.msg;
         line.append(node('span', 'stamp', e.time), node('span', 'what', (good && e.label !== 'Ran' || e.label === 'Aster' ? '' : e.label + ' · ') + e.msg));
@@ -618,7 +618,7 @@ function drawSettings(page)
     hidePopup();
     const tabs = node('div', 'tabs');
     clearInterval(usageTimer);
-    ['Voice', 'Control', 'Model', 'System'].forEach((t, i) =>
+    ['Voice', 'Control', 'Model', 'System', 'Memory'].forEach((t, i) =>
                                               tabs.append(button(t, () => drawSettings(i), page === i ? 'on' : '')));
     panel.append(tabs);
     send('meter', {text : page === 0 && settings.mics.includes(draft.mic) ? draft.mic : ''});
@@ -662,12 +662,14 @@ function drawSettings(page)
                        button('Open log folder', () => send('logs'), 'secondary', 'folder'),
                        button('Quit Aster', () => send('quit'), 'secondary danger', 'power'));
         panel.append(actions, node('p', 'hint',
-                                   'Logs record timings and errors only. Tasks, typed text, speech and screenshots are never written to disk, except reminders that are still waiting. Build ' +
+                                   'Logs record timings and errors only. Tasks, typed text, speech and screenshots are never written to disk, except reminders that are still waiting, commands you save and what you ask Aster to remember. Build ' +
                                        settings.version + '.'),
                      node('p', 'credit', 'Aster by xilostef · github.com/xilostef/aster'));
         send('usage');
         usageTimer = setInterval(() => send('usage'), 2500)
     }
+    else if (page === 4)
+        drawMemory();
     else if (page === 1)
     {
         toggle('Review every action',
@@ -720,6 +722,53 @@ function drawSettings(page)
                              const {url, model, key, forget, startup, ...prefs} = draft;
                              send('save', {prefs, url, model, key, forget, startup})
                          }, 'primary'))
+}
+// The list applies at once. Only the switch waits for Save changes.
+function drawMemory()
+{
+    toggle('Use memory', 'Aster remembers only what you ask it to, and uses what fits a task. It stays on this PC.', 'memory');
+    const add = node('div', 'listrow'), box = node('input', 'search');
+    box.id = 'memoryNew';
+    box.maxLength = 200;
+    box.placeholder = 'Something to remember, such as: my project folder is D:\\Work';
+    box.setAttribute('aria-label', 'New memory');
+    const save = () => box.value.trim() && send('memoryAdd', {text : box.value});
+    box.onkeydown = e => {
+        if (e.key === 'Enter' && !e.isComposing)
+            save()
+    };
+    add.append(box, button('Add', save, 'secondary'));
+    const rows = node('div', '');
+    rows.id = 'memories';
+    panel.append(add, rows);
+    drawMemories()
+}
+function drawMemories()
+{
+    const rows = $('memories'), items = settings.memories || [];
+    rows.replaceChildren();
+    for (const text of [...items].reverse())
+    {
+        const line = node('div', 'listrow'), box = node('input', 'search');
+        box.value = text;
+        box.maxLength = 200;
+        box.setAttribute('aria-label', 'Memory');
+        box.onchange = () => box.value.trim() ? send('memoryEdit', {was : text, text : box.value}) : (box.value = text);
+        line.append(box, tool('trash', 'Forget this', () => send('memoryRemove', {was : text})));
+        rows.append(line)
+    }
+    if (!items.length)
+        return rows.append(node('div', 'empty', 'Nothing yet. Say “remember that…” or add it here.'));
+    // The first click only asks.
+    const clear = button('Forget everything', () => {
+        if (clear.dataset.sure)
+            return send('memoryClear');
+        clear.dataset.sure = 1;
+        clear.textContent = 'Really forget all ' + items.length + '?'
+    }, 'secondary danger');
+    const actions = node('div', 'actions');
+    actions.append(clear);
+    rows.append(actions, node('p', 'hint', 'Kept as plain text in memory.json. Do not add passwords. Changes to this list apply at once.'))
 }
 function list(kind)
 {
@@ -982,6 +1031,14 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
         if (modal === 'library')
             list('library');
         toast('Saved commands updated');
+        break;
+    case 'memories':
+        // Emptied only when it was added, so a refused text can be corrected.
+        if ($('memoryNew') && d.length > (settings.memories || []).length)
+            $('memoryNew').value = '';
+        settings.memories = d;
+        if ($('memories'))
+            drawMemories();
         break;
     case 'ear':
         $('ear').textContent = d.startsWith('Say') ? 'Wake word on' : d;
