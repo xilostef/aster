@@ -178,13 +178,19 @@ partial class Aster
             return Checks.Run(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--test")
             return Checks.Run(args[1]);
+        if (args.Length == 3 && args[0] == "--look")
+            return Practice.Look(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--decide")
+            return Practice.Decide(args[1], int.Parse(args[2]));
+        if (args.Length == 3 && args[0] == "--fetch")
+            return Fetch.Run(args[1], args[2]);
         bool background = args.Contains("--background"), recovered = args.Contains("--recovered");
         string[] workflow = args.Length == 3 && args[0] == "--workflow" ? new[] { args[1], args[2] } : null;
         try
         {
             bool first;
-            // Workflow runs are a developer tool and may run next to the installed app.
-            instance = new Mutex(true, @"Local\Aster.Desktop.028e3cb0-969c-4ecc-b49f-e44fcf57d950" + (workflow != null ? ".workflow" : ""), out first);
+            // Workflow runs and copies with their own port are for development and may run next to the installed app.
+            instance = new Mutex(true, @"Local\Aster.Desktop.028e3cb0-969c-4ecc-b49f-e44fcf57d950" + (workflow != null ? ".workflow" : "") + (Local.Port == 18647 ? "" : "." + Local.Port), out first);
             if (!first && recovered)
                 try
                 {
@@ -573,6 +579,14 @@ partial class Aster
                                      : Commands.Trim(r.output, 1500));
         return r;
     }
+    // "open https://..." with an optional "and ..." part. Null for anything else, including addresses with a login in them.
+    internal static Uri Site(string text, out bool more)
+    {
+        var m = Regex.Match(text ?? "", @"^(?:please\s+)?open\s+(https://[^\s,]+?)[.,]?(?:\s+(?:and|then)\s+(\S.*))?$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        more = m.Groups[2].Success;
+        Uri url;
+        return m.Success && Uri.TryCreate(m.Groups[1].Value, UriKind.Absolute, out url) && url.Host != "" && url.UserInfo == "" && !url.IsUnc ? url : null;
+    }
     async Task Operate(string goal, Step local, CancellationToken ct, bool inspect = false, string opened = null)
     {
         // "Open X" runs instantly when X is an installed app. Otherwise the model works it out on screen.
@@ -587,10 +601,18 @@ partial class Aster
         var server = planner;
         if (remote)
         {
-            if (server == null)
+            bool setting = setupState == "loading" || setupState == "checking";
+            if (server == null || (server.Managed && (setting || !Local.Installed)))
             {
                 result = "Needs setup";
-                Answer("For that task, enable a vision model in Settings. Local commands are listed in the guide.");
+                if (Local.Installed && !setting)
+                    Answer("For that task, turn on screen tasks in Settings. Local commands are listed in the guide.");
+                else
+                {
+                    Answer(setting ? "Aster is still getting its AI model. Try that again when it is ready."
+                                   : "Aster needs its AI model for that. Set it up first.");
+                    OpenSetup(true);
+                }
                 return;
             }
             if (!server.Managed || prefs.strict)
@@ -695,7 +717,7 @@ partial class Aster
                     foreach (var later in step.then)
                         queue.Enqueue(later);
                     thinkMs = think.ElapsedMilliseconds;
-                    Diag.Write("Step", memory.Observations + " " + step.op + " · " + server.Timing);
+                    Diag.Write("Step", memory.Observations + " " + step.op + (step.mark > 0 ? " listed" : "") + " · " + server.Listed + " controls · " + server.Timing);
                     bool hadPlan = memory.Plan != null;
                     memory.Update(step);
                     if (memory.Plan != null)
@@ -1462,15 +1484,29 @@ partial class Aster
                 await SwitchTo(text.Substring(10).Trim(), ct);
                 return;
             }
-            if (text.StartsWith("open https://", StringComparison.OrdinalIgnoreCase))
+            // The user named the address, so it opens without another question unless every action is reviewed.
+            string opened = null;
+            bool more;
+            var url = Site(text, out more);
+            if (url != null)
             {
-                var url = new Uri(text.Substring(5));
-                if (url.Scheme != "https" || url.UserInfo != "" || url.IsUnc)
-                    throw new Exception("Use a plain HTTPS URL.");
-                await Review("Open in your default browser?", url.AbsoluteUri, null, null, ct);
+                if (prefs.strict)
+                    await Review("Open in your default browser?", url.AbsoluteUri, null, null, ct);
+                var before = Desktop.GetForegroundWindow();
                 Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
-                Answer("Browser launch requested.");
-                return;
+                Log("Opened", url.Host);
+                if (!more || planner == null)
+                {
+                    Answer("Opened " + url.Host + ".");
+                    return;
+                }
+                if (planner.Managed)
+                    Local.Preload();
+                State("Opening " + url.Host, true);
+                for (int i = 0; i < 20 && (Desktop.GetForegroundWindow() == before || Desktop.GetForegroundWindow() == self); i++)
+                    await Task.Delay(100, ct);
+                await Settle(Frame.Quick(), 2500, ct);
+                opened = url.Host;
             }
             // "> command" runs exactly what was typed.
             if (text.StartsWith(">") && !byVoice)
@@ -1483,10 +1519,9 @@ partial class Aster
             }
             var step = Desktop.Parse(text);
             // "Open X and ..." opens X right away, so the model starts with the app already on screen.
-            string opened = null;
             var lead = Regex.Match(text, @"^(?:please\s+)?(?:open|launch|start)\s+(.{2,40}?)\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+|\s+to\s+(?=(?:write|type|draw|make|create|calculate|work|search|play|find|check)\b))\S",
                                    RegexOptions.IgnoreCase);
-            if (lead.Success && !prefs.strict && planner != null)
+            if (opened == null && lead.Success && !prefs.strict && planner != null)
             {
                 var app = await Task.Run(() => Launcher.Find(lead.Groups[1].Value, true), ct);
                 if (app != null && !app.system)

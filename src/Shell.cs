@@ -128,9 +128,9 @@ partial class Aster
         Emit("settings",
              new { prefs, saved, voices, mics, endpoint, model, hasKey = secret != "", local = Local.Installed,
                    mode = planner == null   ? "Windows"
-                          : planner.Managed ? "Qwen3.5 27B"
+                          : planner.Managed ? Catalog.Model.Label
                                             : planner.url.Host,
-                   managed = planner != null && planner.Managed, localUrl = Local.Url, localId = Local.Model,
+                   managed = planner != null && planner.Managed, localUrl = Local.Url, localId = Local.Model, localLabel = Catalog.Model.Label,
                    startup = Startup.Enabled, modernVoice = Ear.Available, whisper = Whisper.Available,
                    engine = Ear.Status, version = BuildDate(), number = Build.Version });
     }
@@ -251,6 +251,8 @@ partial class Aster
                 WatchUpdates();
                 if (workflow != null)
                     RunWorkflow();
+                else if (planner == null || planner.Managed)
+                    OpenSetup(false);
                 if (resumeTask)
                     Resume();
                 if (crashNote != null)
@@ -295,6 +297,31 @@ partial class Aster
                 break;
             case "fresh":
                 past.Clear();
+                break;
+            case "setupOpen":
+                OpenSetup(true);
+                break;
+            case "setupStart":
+                RunSetup();
+                break;
+            case "setupPause":
+                StopSetup();
+                break;
+            case "setupFolder":
+                ChooseSetupFolder();
+                break;
+            case "setupCard":
+            {
+                var reading = ReadCard();
+                break;
+            }
+            case "setupClose":
+                CloseSetup();
+                break;
+            case "setupFirst":
+                setupState = "hidden";
+                SendSetup();
+                Start("open Paint and draw a house");
                 break;
             case "checkUpdate":
             {
@@ -381,7 +408,8 @@ partial class Aster
                 endpoint = url;
                 model = id;
                 secret = token;
-                if (next == null || !next.Managed)
+                // Setup is starting the model right now and turns screen tasks on by itself.
+                if ((next == null || !next.Managed) && setupState != "checking")
                     Local.Close();
                 config = false;
                 resume = backoff = DateTime.MinValue;
@@ -679,7 +707,8 @@ partial class Aster
         };
         ui.Closing += (o, e) =>
         {
-            if (!quitting && prefs.tray && !closing)
+            // The setup screen promises that closing the window does not stop the download.
+            if (!quitting && (prefs.tray || setupStop != null) && !closing)
             {
                 e.Cancel = true;
                 HideToTray();
@@ -688,6 +717,7 @@ partial class Aster
             closing = true;
             Diag.Write("Exit", "Closing");
             StopMeter();
+            StopSetup();
             if (listener != null)
                 listener.Dispose();
             Stop();

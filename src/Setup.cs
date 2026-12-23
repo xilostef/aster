@@ -23,9 +23,9 @@ static class Setup
         "Aster.exe", "AsterCore.dll", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll",
         "WebView2Loader.dll", "NAudio.Core.dll", "NAudio.WinMM.dll", "NAudio-LICENSE.txt", "README.md", "LICENSE", "Setup.exe"
     };
-    static readonly string[] SourceFiles = { "voice.py", "ear.py", "Restore-Local.ps1" };
+    static readonly string[] SourceFiles = { "voice.py", "ear.py" };
     static readonly string[] Preferences = {
-        "preferences.json", "commands.json", "microphone.txt", "control.txt", "wake-off.txt", "reminders.json"
+        "preferences.json", "commands.json", "microphone.txt", "control.txt", "wake-off.txt", "reminders.json", "setup.json"
     };
 
     [STAThread]
@@ -163,6 +163,11 @@ static class Setup
         return false;
     }
 
+    static bool HasModels(string folder)
+    {
+        return File.Exists(Path.Combine(folder, "vision.gguf"));
+    }
+
     // The model folder: one named next to Setup.exe, one the source copy points to, or one an earlier install used.
     static string FindModels(string source, string target)
     {
@@ -172,11 +177,11 @@ static class Setup
             if (File.Exists(pointer))
             {
                 var path = File.ReadAllText(pointer).Trim();
-                if (File.Exists(Path.Combine(path, "vision.gguf")))
+                if (HasModels(path))
                     return path;
             }
             var local = Path.Combine(folder, "Local");
-            if (File.Exists(Path.Combine(local, "vision.gguf")))
+            if (HasModels(local))
                 return Resolve(local);
         }
         return null;
@@ -233,6 +238,8 @@ static class Setup
             if (File.Exists(from))
                 File.Copy(from, Path.Combine(target, "src", name), true);
         }
+        // Aster downloads its models itself since 1.3.
+        File.Delete(Path.Combine(target, "src", "Restore-Local.ps1"));
         if (Directory.Exists(Path.Combine(source, "WebView2-terms")))
         {
             Directory.CreateDirectory(Path.Combine(target, "WebView2-terms"));
@@ -260,8 +267,7 @@ static class Setup
             Register(target);
         var note = "Aster is installed in " + target + ".";
         note += models != null ? "\n\nIt uses the existing models in " + models + ". Nothing was copied or downloaded."
-                               : "\n\nNo model folder was found. Run src\\Restore-Local.ps1 in the install folder, " +
-                                     "or put the path of an existing Local folder in model-folder.txt.";
+                               : "\n\nOpen Aster to set up its AI model.";
         Tell(note, MessageBoxIcon.Information);
         if (register && !quiet)
             Process.Start(Path.Combine(target, "Aster.exe"));
@@ -306,7 +312,10 @@ static class Setup
     {
         if (!File.Exists(Path.Combine(folder, "Aster.exe")))
             throw new InvalidOperationException("Run the uninstaller from the installed Aster folder.");
-        if (!quiet && MessageBox.Show("Remove Aster from " + folder + "?\n\nThe model folder it uses is kept.",
+        var pointer = Path.Combine(folder, "model-folder.txt");
+        var models = File.Exists(pointer) ? File.ReadAllText(pointer).Trim() : "";
+        if (!quiet && MessageBox.Show("Remove Aster from " + folder + "?\n\nThe AI model is kept" +
+                                          (models == "" ? "." : " in\n" + models + "\n\nDelete that folder yourself to free about 20 GB."),
                                       "Aster setup", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
             return 2;
         if (Running(folder))

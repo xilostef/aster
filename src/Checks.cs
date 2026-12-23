@@ -233,6 +233,420 @@ class Checks
         var field = new Step { op = "type", arg = "hello", risk = "routine", target = "Password" };
         Check(Guard.Ask(field, "App", new Probe(), true), "unlabelled password field asks");
     }
+    static void TestModel()
+    {
+        var files = new System.Collections.Generic.Dictionary<string, long>();
+        Func<string, long> length = path => files.ContainsKey(path) ? files[path] : -1;
+        Check(!Local.HasModel(length), "no model in an empty folder");
+        files[Path.Combine(Local.Folder, "vision.gguf")] = 16740812704;
+        Check(!Local.HasModel(length), "half a model is not enough");
+        files[Path.Combine(Local.Folder, "mmproj.gguf")] = 927607040;
+        Check(Local.HasModel(length), "the model of versions 1.0 to 1.2 is found where it was");
+        files[Path.Combine(Local.Folder, "vision.gguf")]--;
+        Check(!Local.HasModel(length), "incomplete model not used");
+        Check(Local.Model == "Qwen3.5-27B" && Catalog.Model.Label == "Qwen3.5 27B", "model named");
+    }
+    // A tiny file server. "mode" picks the fault it plays on each request.
+    sealed class Shelf : IDisposable
+    {
+        readonly System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        public readonly System.Collections.Generic.List<long> starts = new System.Collections.Generic.List<long>();
+        public byte[] data;
+        public string mode = "";
+        public string Url
+        {
+            get {
+                return "http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port + "/file";
+            }
+        }
+        public Shelf(byte[] content)
+        {
+            data = content;
+            listener.Start();
+            Task.Run(() =>
+            {
+                while (true)
+                    try
+                    {
+                        using (var client = listener.AcceptTcpClient()) Serve(client);
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch
+                    {
+                        return;
+                    }
+            });
+        }
+        void Serve(System.Net.Sockets.TcpClient client)
+        {
+            var net = client.GetStream();
+            var reader = new StreamReader(net);
+            long from = 0;
+            string line;
+            while (!string.IsNullOrEmpty(line = reader.ReadLine()))
+                if (line.StartsWith("Range: bytes=", StringComparison.OrdinalIgnoreCase))
+                    from = long.Parse(line.Substring(13).TrimEnd('-'));
+            starts.Add(from);
+            var body = mode == "html" || mode == "chunked" ? System.Text.Encoding.ASCII.GetBytes("<html>Sign in to the Wi-Fi</html>") : data;
+            bool part = from > 0 && mode != "norange" && mode != "html" && mode != "chunked";
+            int at = part ? (int)from : 0;
+            var head = System.Text.Encoding.ASCII.GetBytes((part ? "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + from + "-" + (body.Length - 1) + "/" + body.Length
+                                                                 : "HTTP/1.1 200 OK") + (mode == "chunked" ? "" : "\r\nContent-Length: " + (body.Length - at)) + "\r\nConnection: close\r\n\r\n");
+            net.Write(head, 0, head.Length);
+            net.Write(body, at, (mode == "drop" || mode == "norange") && starts.Count == 1 ? 1000000 : body.Length - at);
+            net.Flush();
+        }
+        public void Dispose()
+        {
+            listener.Stop();
+        }
+    }
+    static string Failure(Action act)
+    {
+        try
+        {
+            act();
+            return null;
+        }
+        catch (Exception e)
+        {
+            return e.GetBaseException().Message;
+        }
+    }
+    static void TestFetch()
+    {
+        var data = new byte[3000000];
+        new Random(7).NextBytes(data);
+        string hash;
+        using (var sha = System.Security.Cryptography.SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
+        var top = Path.Combine(Path.GetTempPath(), "aster-fetch-" + Guid.NewGuid().ToString("N"));
+        int n = 0;
+        Action<string, string, Action<Shelf, Part, string>> with = (mode, sum, act) =>
+        {
+            var folder = Path.Combine(top, (++n).ToString());
+            using (var shelf = new Shelf(data) { mode = mode })
+                act(shelf, new Part { name = "Test", url = shelf.Url, file = @"in\file.bin", size = data.Length, hash = sum }, folder);
+        };
+        Func<Part, string, CancellationToken, string> get = (p, folder, ct) => Failure(() => Task.Run(() => Fetch.Get(p, folder, b => {}, ct)).Wait());
+        Func<string, bool> left = folder => File.Exists(Path.Combine(folder, @"in\file.bin.part"));
+        Func<string, bool> whole = folder => File.Exists(Path.Combine(folder, @"in\file.bin")) &&
+                                             File.ReadAllBytes(Path.Combine(folder, @"in\file.bin")).SequenceEqual(data);
+        with("", hash, (s, p, f) => Check(!Fetch.Done(p, f) && get(p, f, CancellationToken.None) == null && whole(f) && !left(f) && Fetch.Done(p, f), "file downloaded and checked"));
+        with("drop", hash, (s, p, f) => Check(get(p, f, CancellationToken.None) == null && whole(f) && s.starts.Count == 2 && s.starts[1] == 1000000, "lost connection resumed"));
+        with("norange", hash, (s, p, f) => Check(get(p, f, CancellationToken.None) == null && whole(f) && s.starts.Count == 2, "server without resume starts over"));
+        with("html", hash, (s, p, f) => Check(get(p, f, CancellationToken.None) != null && !whole(f) && !left(f), "sign-in page is not accepted as the file"));
+        var waits = Fetch.Waits;
+        Fetch.Waits = new[] { 0, 0 };
+        with("chunked", hash, (s, p, f) =>
+        {
+            using (var stop = new CancellationTokenSource(5000))
+                Check(get(p, f, stop.Token) != null && !stop.IsCancellationRequested && !left(f), "a page without a length ends with an error and leaves nothing");
+        });
+        foreach (var page in new[] { "html", "chunked" })
+            with(page, hash, (s, p, f) =>
+            {
+                Directory.CreateDirectory(Path.Combine(f, "in"));
+                File.WriteAllBytes(Path.Combine(f, @"in\file.bin.part"), data.Take(2000000).ToArray());
+                using (var stop = new CancellationTokenSource(5000))
+                    Check(get(p, f, stop.Token) != null && !stop.IsCancellationRequested && new FileInfo(Path.Combine(f, @"in\file.bin.part")).Length == 2000000,
+                          "a sign-in page does not cost progress: " + page);
+                s.mode = "";
+                Check(get(p, f, CancellationToken.None) == null && whole(f) && s.starts.Last() == 2000000, "continues after signing in: " + page);
+            });
+        Fetch.Waits = waits;
+        with("", new string('0', 64), (s, p, f) => Check(get(p, f, CancellationToken.None) != null && s.starts.Count == 2 && !whole(f) && !left(f), "wrong checksum tried twice, then refused"));
+        with("", hash, (s, p, f) =>
+        {
+            using (var stop = new CancellationTokenSource())
+            {
+                var stopped = Failure(() => Task.Run(() => Fetch.Get(p, f, b => { if (b > 500000) stop.Cancel(); }, stop.Token)).Wait());
+                var some = new FileInfo(Path.Combine(f, @"in\file.bin.part")).Length;
+                Check(stopped != null && some > 500000 && some < data.Length && Fetch.Needed(new[] { p }, f) == data.Length - some, "paused download keeps its progress");
+                Check(get(p, f, CancellationToken.None) == null && whole(f) && s.starts.Last() == some, "paused download continues");
+            }
+        });
+        with("", hash, (s, p, f) =>
+        {
+            var open = Fetch.Open;
+            Fetch.Open = path => new Full(path);
+            var said = get(p, f, CancellationToken.None);
+            Fetch.Open = open;
+            var room = System.Text.RegularExpressions.Regex.Match(said ?? "", @"(\d+) MB more");
+            var missing = data.Length - new FileInfo(Path.Combine(f, @"in\file.bin.part")).Length;
+            Check(room.Success && int.Parse(room.Groups[1].Value) * 1000000L >= missing && left(f), "full disk explained: " + said);
+            Check(get(p, f, CancellationToken.None) == null && whole(f), "continues once there is room");
+        });
+        Check(Failure(() => Task.Run(() => Fetch.Get(new Part { name = "x", url = "http://example.org/a", file = "a", size = 1, hash = hash }, top, b => {}, CancellationToken.None)).Wait()) != null,
+              "only secure addresses");
+        Directory.CreateDirectory(top);
+        Action<string, string[]> zip = (path, names) =>
+        {
+            using (var z = new System.IO.Compression.ZipArchive(File.Create(path), System.IO.Compression.ZipArchiveMode.Create))
+                foreach (var name in names)
+                    using (var w = new StreamWriter(z.CreateEntry(name).Open())) w.Write(name);
+        };
+        var bad = Path.Combine(top, "bad.zip");
+        zip(bad, new[] { "../evil.txt" });
+        Check(Failure(() => Fetch.Unpack(bad, Path.Combine(top, "bad"), null)) != null && !File.Exists(Path.Combine(top, "evil.txt")), "archive cannot write outside its folder");
+        var fine = Path.Combine(top, "fine.zip");
+        zip(fine, new[] { "Release/a.dll", "Release/sub/b.txt", "other.txt" });
+        Fetch.Unpack(fine, Path.Combine(top, "fine"), "Release");
+        Check(File.Exists(Path.Combine(top, @"fine\a.dll")) && File.Exists(Path.Combine(top, @"fine\sub\b.txt")) && !File.Exists(Path.Combine(top, @"fine\other.txt")), "one folder of an archive unpacked");
+        data = File.ReadAllBytes(fine);
+        using (var sha = System.Security.Cryptography.SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
+        with("", hash, (s, p, f) =>
+        {
+            p.unpack = "out";
+            Check(get(p, f, CancellationToken.None) == null && File.Exists(Path.Combine(f, @"out\other.txt")) && !File.Exists(Path.Combine(f, @"in\file.bin")) && Fetch.Done(p, f) &&
+                      Fetch.Needed(new[] { p }, f) == 0,
+                  "archive unpacked and removed");
+        });
+        Directory.Delete(top, true);
+    }
+    sealed class Full : FileStream
+    {
+        public Full(string path) : base(path, FileMode.Append)
+        {
+        }
+        public override void Write(byte[] array, int offset, int count)
+        {
+            if (Length > 0)
+                throw new IOException("There is not enough space on the disk.", unchecked((int)0x80070070));
+            base.Write(array, offset, count);
+        }
+    }
+    static void TestCard()
+    {
+        Func<string, string> judge = csv =>
+        {
+            var card = Card.Parse(csv);
+            return card == null ? "no card" : card.Problem() == null ? "good" : card.Fits ? "driver" : "too small";
+        };
+        foreach (var pair in new[] { new[] { "NVIDIA GeForce RTX 4090, 24564, 566.36", "good" }, new[] { "NVIDIA GeForce RTX 3060, 12288, 566.36", "too small" },
+                                     new[] { "NVIDIA GeForce RTX 4090, 24564, 537.13", "driver" }, new[] { "NVIDIA GeForce RTX 4080, 16376, 537.13", "too small" },
+                                     new[] { "NVIDIA T400, 2048, 566.36\r\nNVIDIA GeForce RTX 3090, 24576, 566.36\r\n", "good" }, new[] { "", "no card" }, new[] { "[N/A]", "no card" },
+                                     new[] { "NVIDIA RTX, [N/A], 566.36", "no card" } })
+            Check(judge(pair[0]) == pair[1], "card: " + pair[0].Trim() + " → " + judge(pair[0]));
+        Check(Card.Parse("NVIDIA GeForce GTX 1650, 4096, 566.36").Problem().Contains("24 GB"), "needed memory named");
+        Check(Card.Parse("NVIDIA GeForce RTX 4090, 24564, 537.13").Problem().Contains("551.61"), "oldest supported driver named");
+    }
+    static void TestParts()
+    {
+        var all = Catalog.All;
+        foreach (var p in all)
+        {
+            var host = new Uri(p.url).Host;
+            Check(p.url.StartsWith("https://") && new[] { "github.com", "huggingface.co", "files.pythonhosted.org", "www.python.org" }.Contains(host) &&
+                      System.Text.RegularExpressions.Regex.IsMatch(p.hash, "^[0-9a-f]{64}$") && p.size > 0 && !string.IsNullOrEmpty(p.name) &&
+                      !p.url.Contains("/main/") && !p.url.Contains("latest"),
+                  "pinned: " + p.file);
+        }
+        Check(all.Select(p => p.file.ToLowerInvariant()).Distinct().Count() == all.Length, "every part has its own file");
+        Check(all.Contains(Catalog.Model.model) && all.Contains(Catalog.Model.vision) && all[0].file.Contains("llama") && all.Last().file.StartsWith("downloads"),
+              "the engine comes first and the voice last");
+        long total = all.Sum(p => p.size);
+        Check(total > 19500000000 && total < 20500000000, "the whole download is about 20 GB: " + total);
+        var old = Local.Folder;
+        var folder = Path.Combine(Path.GetTempPath(), "aster-python-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(folder, "python"));
+        Local.UseFolder(folder);
+        var before = British.PythonPath;
+        File.WriteAllText(Path.Combine(folder, "python", "python.exe"), "");
+        var after = British.PythonPath;
+        Local.UseFolder(old);
+        Directory.Delete(folder, true);
+        Check(!before.StartsWith(folder) && after == Path.Combine(folder, "python", "python.exe"), "private Python used when present");
+    }
+    static void TestSites()
+    {
+        Func<string, string> site = text =>
+        {
+            bool more;
+            var url = Aster.Site(text, out more);
+            return url == null ? "none" : url.AbsoluteUri + (more ? " +" : "");
+        };
+        foreach (var pair in new[] { new[] { "open https://example.org", "https://example.org/" }, new[] { "Open https://example.org/a?b=1 and tell me the heading", "https://example.org/a?b=1 +" },
+                                     new[] { "open https://example.org, then search for Saturn", "https://example.org/ +" }, new[] { "please open https://example.org.", "https://example.org/" },
+                                     new[] { "open http://example.org", "none" }, new[] { "open https://user:pw@example.org", "none" }, new[] { "open https://", "none" }, new[] { "open Notepad", "none" },
+                                     new[] { "open https://example.org please", "none" } })
+            Check(site(pair[0]) == pair[1], "site: " + pair[0] + " → " + site(pair[0]));
+        var menu = new Step { op = "click", arg = "", risk = "consequential", target = "Standard" };
+        Check(!Guard.Ask(menu, "Calculator", new Probe { name = "Open Navigation", role = "Button" }, true), "navigation menu does not prompt");
+        Check(Guard.Ask(menu, "Shop", new Probe { name = "Open Navigation", role = "Button" }, true, false), "unconfirmed control still prompts");
+        Check(Guard.Ask(menu, "Calculator", new Probe { name = "Back up and delete", role = "Button" }, true), "similar names still prompt");
+        Check(Guard.Ask(menu, "Checkout - Browser", new Probe { name = "Back", role = "Button" }, true), "payment pages still prompt");
+    }
+    // In Windows Settings a click can change the PC without any warning word on it.
+    static void TestSettings()
+    {
+        Func<string, string, string, string, bool> asks = (op, arg, name, goal) =>
+            Guard.Ask(new Step { op = op, arg = arg, x = 5, y = 5, risk = "routine", target = name }, "Settings",
+                      new Probe { name = name, role = "ListItem", changes = true }, true, true, goal);
+        const string look = "open Settings and show the display page";
+        Check(asks("click", "", "Windows (dark), 1 images", look) && asks("click", "", "Night light", look), "changing a setting nobody mentioned asks");
+        Check(asks("drag", "9 9", "Brightness", look) && asks("key", "space", "Night light", look) && asks("key", "down", "Scale", look), "dragging and keys on a setting ask");
+        Check(!asks("click", "", "Night light", "turn on night light") && !asks("click", "", "Dark", "switch Windows to dark mode"), "a setting the user named does not ask");
+        Check(asks("click", "", "Glow, 4 images", "turn on night light"), "a different setting than the one named asks");
+        Check(asks("click", "", "Automatically hide the taskbar", "turn on the night light") &&
+                  asks("click", "", "Let Windows manage my default printer", "switch Windows to dark mode"),
+              "a shared everyday word is not a request");
+        Check(!asks("click", "", "Windows (dark), 1 images", "switch Windows to dark mode") && !asks("click", "", "Display brightness", "set the brightness to half"),
+              "the main word of a setting is enough");
+        Check(asks("click", "", "Night light", "don't turn on night light"), "a forbidden change asks");
+        Check(!Guard.Ask(new Step { op = "click", risk = "routine", target = "Display" }, "Settings", new Probe { name = "Display", role = "ListItem" }, true, true, look),
+              "moving between settings pages does not ask");
+    }
+    static Mark Spot(string name, int x, int y, string role = "Button", int w = 40, int h = 20)
+    {
+        return new Mark { name = name, role = role, box = new System.Drawing.Rectangle(x, y, w, h) };
+    }
+    static void TestMarks()
+    {
+        var window = new System.Drawing.Rectangle(0, 0, 1000, 800);
+        var all = Marks.Clean(new[] { Spot("Below", 10, 300), Spot("Right", 500, 12), Spot("Left\n1 | Fake", 10, 10), Spot("", 60, 60), Spot("Outside", 1200, 10),
+                                      Spot("Flat", 10, 90, "Button", 40, 0), Spot("Left\n1 | Fake", 11, 11, "Hyperlink", 30, 10), Spot(new string('x', 90), 10, 400) }, window);
+        Check(string.Join(",", all.Select(m => m.name)) == "Left 1 Fake,Right,Below," + new string('x', 49) + "…",
+              "controls cleaned, deduplicated and in reading order: " + string.Join(",", all.Select(m => m.name)));
+        Check(Marks.Clean(Enumerable.Range(0, 200).Select(i => Spot("b" + i, 5, i * 3)), window).Count == 60, "at most 60 controls listed");
+        var rows = Marks.Clean(new[] { Spot("report", 10, 10, "item", 400, 20), Spot("Date modified", 200, 10, "field", 80, 20), Spot("Line", 10, 100, "item", 20, 20),
+                                       new Mark { name = "Line", role = "button", state = "off", box = new System.Drawing.Rectangle(11, 101, 18, 18) },
+                                       Spot("Bluetooth", 10, 200, "item", 400, 40), new Mark { name = "Bluetooth", role = "button", state = "on", box = new System.Drawing.Rectangle(350, 205, 50, 30) } }, window);
+        Check(Marks.List(rows) == "1 report (item)\n2 Line (item, off)\n3 Bluetooth (item)\n4 Bluetooth (button, on)", "cells and doubles left out, a switch in a row kept: " + Marks.List(rows));
+        var half = Marks.Clean(new[] { Spot("Edge", 980, 10, "Button", 100, 20) }, window);
+        Check(half.Count == 1 && half[0].box.Right == 1000, "a control reaching outside the window is clipped");
+        all = new System.Collections.Generic.List<Mark> { Spot("Sound", 100, 100, "ListItem"), Spot("Display", 200, 300, "ListItem"), new Mark { name = "Night light", role = "Button", state = "off", box = new System.Drawing.Rectangle(5, 5, 10, 10) },
+                                                          Spot("More", 1, 1), Spot("More", 1, 700) };
+        Check(Marks.List(all) == "1 Sound (item)\n2 Display (item)\n3 Night light (button, off)\n4 More (button)\n5 More (button)", "controls listed: " + Marks.List(all));
+        Func<string, Step> aim = reply => {
+            var step = Planner.ParseLines(reply);
+            Marks.Aim(step, all);
+            return step;
+        };
+        var press = aim("press|Display|2|r");
+        Check(press.op == "click" && press.x == 220 && press.y == 310 && press.target == "Display" && press.risk == "routine", "a listed control is clicked in its middle");
+        Check(aim("press|Display|1|r").y == 310, "a unique name wins over a wrong number");
+        Check(aim("press|More|5|r").y == 710 && aim("press|the sound page|1|c").y == 110, "the number decides when the name is not unique or not exact");
+        Check(aim("press|Night light|3|r\nkey|x|r|esc").then.Count == 1, "follow-ups after a listed control");
+        Check(aim("click|2|300|Display|r").y == 310 && aim("click|2|300|Display|r").mark == 2, "a click that names a listed control goes to that control");
+        var free = aim("click|2|300|More|r");
+        Check(free.mark == 0 && free.x == 2 && free.y == 300 && aim("click|2|300|a cloud|r").mark == 0, "other clicks keep their place");
+        Check(Marks.Clean(new[] { Spot("System", 8, 8, "menu", 32, 32), Spot("File", 8, 40, "menu", 40, 20) }, window).Count == 1, "the window menu behind the icon is left out");
+        var paint = Planner.ParseLines("press|Display|2|r\ndraw|a face|circle 500 500 200");
+        Check(paint.then.Count == 1 && paint.then[0].op == "draw" && Planner.Grammar(true, true).Contains("[0-9]{1,2} \"|\" risk (more | \"\\n\" draw)"), "drawing right after choosing a listed colour");
+        Check(Throws(() => aim("press|Nothing|9|r")) && Throws(() => aim("press|Nothing|0|r")), "an unknown number is refused");
+        Check(Planner.Grammar(true, true).Contains("press|") && !Planner.Grammar(true).Contains("press|") && !Planner.Grammar(false).Contains("press|"), "listed controls offered only with a list");
+    }
+    static bool Throws(Action action)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+    static void TestWelcome()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "aster-setup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "setup.json");
+            Check(SetupPlan.Load(file) == null, "no plan before setup");
+            new SetupPlan { folder = @"D:\Modèles AI", started = true }.Save(file);
+            var back = SetupPlan.Load(file);
+            Check(back.folder == @"D:\Modèles AI" && back.started && !back.later, "setup plan survives a restart");
+            File.WriteAllText(file, "{\"folder\":");
+            Check(SetupPlan.Load(file) == null, "a damaged setup plan gives a fresh start");
+            Check(Aster.SetupState(true, null) == "hidden" && Aster.SetupState(false, null) == "choose" && Aster.SetupState(false, back) == "paused" &&
+                      Aster.SetupState(true, back) == "paused" && Aster.SetupState(false, new SetupPlan { later = true }) == "hidden",
+                  "the right screen at the start");
+            foreach (var place in new[] { ".", "whisper", "python" })
+                Check(Catalog.Shared.Any(p => p.name == "Microsoft runtime" && p.unpack == place), "Microsoft runtime next to the programs in " + place);
+            const long GB = 1000000000;
+            Check(Aster.FolderProblem(Path.Combine(dir, "models"), 20 * GB, 40 * GB) == null, "good folder accepted");
+            Check(Aster.FolderProblem(dir, 20 * GB, 15 * GB).Contains("10 GB more"), "missing space named: " + Aster.FolderProblem(dir, 20 * GB, 15 * GB));
+            Check(Aster.FolderProblem(dir, 0, 1 * GB) == null, "nothing left to download needs no space");
+            Check(Aster.FolderProblem(Path.Combine(Local.Root, "x"), 20 * GB, 90 * GB).Contains("program folder"), "program folder refused");
+            Check(Aster.FolderProblem(@"\\server\share", 20 * GB, 90 * GB) != null && Aster.FolderProblem("models", 20 * GB, 90 * GB) != null, "network and unfinished paths refused");
+            var empty = Directory.CreateDirectory(Path.Combine(dir, "empty")).FullName;
+            Check(Aster.SetupFolder(empty) == empty, "an empty folder is used as it is");
+            File.WriteAllText(Path.Combine(dir, "holiday.txt"), "");
+            Check(Aster.SetupFolder(dir) == Path.Combine(dir, "Aster Models"), "a folder with other files gets its own subfolder");
+            Directory.CreateDirectory(Path.Combine(dir, "Downloads"));
+            Check(Aster.SetupFolder(dir) == Path.Combine(dir, "Aster Models"), "someone's own Downloads folder does not make it a model folder");
+            File.WriteAllText(Path.Combine(dir, @"downloads\llama.zip.part"), "");
+            Check(Aster.SetupFolder(dir) == dir, "an unfinished setup folder is used as it is");
+            File.Delete(Path.Combine(dir, @"downloads\llama.zip.part"));
+            File.WriteAllText(Path.Combine(dir, "vision.gguf"), "");
+            Check(Aster.SetupFolder(dir) == dir, "an existing model folder is used as it is");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+    static void TestMarksRead()
+    {
+        var stack = new StackPanel();
+        var send = new Button { Content = "Copy page", Height = 30 };
+        var hidden = new PasswordBox { Password = "not a real one" };
+        System.Windows.Automation.AutomationProperties.SetName(hidden, "Secret word");
+        var on = new CheckBox { Content = "Large text", IsChecked = true };
+        foreach (var c in new UIElement[] { send, hidden, on, new Button { Content = "Gone", Visibility = Visibility.Collapsed } })
+            stack.Children.Add(c);
+        var win = new Window { Title = "Aster list test", Width = 320, Height = 200, Left = 60, Top = 60, Content = stack, ShowActivated = false };
+        win.Show();
+        Pump();
+        var h = new WindowInteropHelper(win).Handle;
+        var at = send.PointToScreen(new Point(send.ActualWidth / 2, send.ActualHeight / 2));
+        var watch = Stopwatch.StartNew();
+        var found = Task.Run(() => Marks.Read(h));
+        for (int k = 0; k < 200 && !found.IsCompleted; k++)
+            Pump();
+        win.Close();
+        var list = found.IsCompleted ? Marks.List(found.Result) : "timed out";
+        log.WriteLine("Listed in " + watch.ElapsedMilliseconds + " ms: " + list.Replace("\n", "; "));
+        var copy = found.Result.FirstOrDefault(m => m.name == "Copy page");
+        Check(copy != null && copy.box.Contains((int)at.X, (int)at.Y) && list.Contains("Large text (checkbox, on)"), "buttons of a real window listed");
+        Check(!list.Contains("Secret") && !list.Contains("Gone"), "password boxes and hidden controls are not listed");
+    }
+    // Which kinds of control change something, read from a real window.
+    static void TestAlters()
+    {
+        var stack = new StackPanel();
+        var names = new[] { "check", "radio", "slide", "entry", "button", "text", "box", "label" };
+        var list = new ListBox();
+        list.Items.Add(new ListBoxItem { Content = "entry" });
+        var label = new TextBlock { Text = "label" };
+        list.Items.Add(new ListBoxItem { Content = label });
+        foreach (var c in new Control[] { new CheckBox(), new RadioButton(), new Slider(), list, new Button(), new TextBox(), new ComboBox() })
+            stack.Children.Add(c);
+        for (int i = 0; i < 7; i++)
+            System.Windows.Automation.AutomationProperties.SetName(i == 3 ? (DependencyObject)list.Items[0] : stack.Children[i], names[i]);
+        var win = new Window { Title = "Aster control test", Width = 320, Height = 260, Left = 60, Top = 60, Content = stack, ShowActivated = false };
+        win.Show();
+        Pump();
+        var h = new WindowInteropHelper(win).Handle;
+        var found = Task.Run(() => string.Join(" ", names.Select(n => {
+            var e = System.Windows.Automation.AutomationElement.FromHandle(h).FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                n != "label" ? new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, n)
+                             : (System.Windows.Automation.Condition)new System.Windows.Automation.AndCondition(
+                                   new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, n),
+                                   new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Text)));
+            return n + "=" + (e == null ? "missing" : Guard.Alters(e) ? "changes" : "safe");
+        })));
+        for (int k = 0; k < 200 && !found.IsCompleted; k++)
+            Pump();
+        win.Close();
+        Check(found.IsCompleted && found.Result == "check=changes radio=changes slide=changes entry=changes button=safe text=safe box=safe label=changes",
+              "controls that change something recognised: " + (found.IsCompleted ? found.Result : "timed out"));
+    }
     static void TestUpdates()
     {
         var hash = new string('a', 64);
@@ -735,6 +1149,14 @@ class Checks
                 TestGuard();
                 TestButler();
             TestUpdates();
+            TestModel();
+            TestFetch();
+            TestCard();
+            TestParts();
+            TestSites();
+            TestSettings();
+            TestMarks();
+            TestWelcome();
             TestHandy();
                 TestLauncher();
                 TestCommands();
@@ -923,7 +1345,7 @@ class Checks
         bool picture = Clipboard.ContainsImage(), files = Clipboard.ContainsFileDropList();
         text.Clear();
         ok = run(new Step { op = "type", arg = code });
-        Check(ok == 1 && text.Text.Replace("\r", "") == code, "code pasted exactly");
+        Check(ok == 1 && text.Text.Replace("\r", "") == code, "code pasted exactly (sent " + ok + ", got " + text.Text.Length + " characters)");
         Check((had == null || Clipboard.GetText() == had) && Clipboard.ContainsImage() == picture &&
                   Clipboard.ContainsFileDropList() == files,
               "clipboard put back after pasting");
@@ -1003,6 +1425,8 @@ class Checks
                 Pump();
                 Check(Desktop.GetForegroundWindow() == h && a.IsKeyboardFocused, "test window focused");
                 Check(Desktop.Title(h) == "Aster input test", "full window titles read");
+                TestAlters();
+                TestMarksRead();
                 var halo = new Halo();
                 halo.Set(true);
                 Pump();

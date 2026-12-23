@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3 (2026-12-23)
+
+**New**
+
+- Set up inside Aster. One button downloads the AI model and the voice parts, checks them and starts them. No Python and no script. You can pause, close the window or restart, and continue later.
+- Aster checks your graphics card and free disk space first, and says plainly when a card is too small.
+- Better aim. The model now also gets the names of the buttons and fields in the window. On 15 saved test goals it chose the right place 30 of 30 times, instead of 20 of 30.
+- Aster asks before it changes a switch, choice or slider in Windows Settings, unless you asked for that change.
+- A new README and a [guide](docs/guide.md).
+
+**Changed**
+
+- `Restore-Local.ps1` is gone. Setup replaces it. An existing model folder keeps working and nothing is downloaded again.
+
 ## 1.2 (2026-12-23)
 
 **New**

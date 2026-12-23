@@ -16,7 +16,12 @@ sealed class Ear : IDisposable
 {
     public const int Rate = 16000, FrameBytes = 2560;
     static readonly string Script = Path.Combine(Local.Root, "src", "ear.py");
-    static readonly string Models = Path.Combine(Local.Folder, "wake");
+    static string Models
+    {
+        get {
+            return Path.Combine(Local.Folder, "wake");
+        }
+    }
     public static bool Available
     {
         get {
@@ -617,8 +622,18 @@ sealed class Ear : IDisposable
 // whisper.cpp server on loopback. Loaded on demand and released after a few idle minutes.
 static class Whisper
 {
-    static readonly string Folder = Path.Combine(Local.Folder, "whisper");
-    static readonly string Model = Path.Combine(Folder, "ggml-large-v3-turbo-q5_0.bin");
+    static string Folder
+    {
+        get {
+            return Path.Combine(Local.Folder, "whisper");
+        }
+    }
+    static string Model
+    {
+        get {
+            return Path.Combine(Folder, "ggml-large-v3-turbo-q5_0.bin");
+        }
+    }
     const string Address = "http://127.0.0.1:18649";
     static Process server;
     static Task loading;
@@ -653,8 +668,9 @@ static class Whisper
         var watch = Stopwatch.StartNew();
         if (!Running)
         {
+            // whisper-server cannot read a path with letters outside English, so it gets the name in its own folder.
             server = Process.Start(new ProcessStartInfo(Path.Combine(Folder, "whisper-server.exe"),
-                                                        "-m \"" + Model + "\" --host 127.0.0.1 --port 18649 -t 4 " +
+                                                        "-m \"" + Path.GetFileName(Model) + "\" --host 127.0.0.1 --port 18649 -t 4 " +
                                                             "-l en -nt -sns") {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Folder,
                 RedirectStandardOutput = true, RedirectStandardError = true

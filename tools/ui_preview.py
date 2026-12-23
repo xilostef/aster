@@ -54,6 +54,12 @@ window.scene = scene => {
   if (scene === 'updaterow') { fire('update', demoUpdate); document.getElementById('version'); document.querySelector('[data-cmd=settings]').click(); setTimeout(() => drawSettings(3), 200); }
   if (scene === 'finished') { fire('compact', true); fire('begin', 'open Paint and draw a house'); fire('log', { label: 'Opened', msg: 'Paint' }); fire('log', { label: 'Executed', msg: 'house   ·   DRAW   5 shapes' }); fire('log', { label: 'Aster', msg: 'Paint is open and a house with a roof, two windows and a door has been drawn.' }); fire('finish', 'Completed'); }
   if (scene === 'settings') { document.querySelector('[data-cmd=settings]').click(); }
+  if (scene.startsWith('setup')) {
+    const base = { state: 'choose', model: 'Qwen3.5 27B', folder: 'C:\\Users\\you\\AppData\\Local\\Aster Models', need: 19.98e9, free: 412e9, total: 19.98e9, done: 0, part: '', speed: 0, left: -1, error: '', checking: false, card: 'NVIDIA GeForce RTX 4090, 24 GB', cardProblem: '', folderProblem: '' };
+    fire('settings', { ...demoSettings, local: false, mode: 'Windows', managed: false, prefs: { ...demoSettings.prefs, vision: false } });
+    fire('setup', { ...base, ...({ 'setup-loading': { state: 'loading', done: 7.42e9, need: 12.5e9, part: 'AI model', speed: 38e6, left: 331 }, 'setup-error': { state: 'error', done: 7.42e9, need: 12.5e9, error: 'The disk is full. This drive needs 14 GB more free space. Choose another folder or make room.', folderProblem: 'This drive needs 14 GB more free space.' },
+      'setup-nocard': { card: 'NVIDIA GeForce RTX 3060, 12 GB', cardProblem: 'Screen tasks need an NVIDIA card with 24 GB of memory. This one has 12 GB.' }, 'setup-paused': { state: 'paused', done: 7.42e9, need: 12.5e9 }, 'setup-checking': { state: 'checking', done: 19.98e9 }, 'setup-ready': { state: 'ready', done: 19.98e9, need: 0 } }[scene] || {}) });
+  }
   if (scene === 'compact' || scene === 'narrow') fire('compact', scene === 'compact');
   if (scene === 'error') { fire('error', 'Vision server unreachable. Connection refused.'); }
 };
@@ -65,7 +71,7 @@ page = html.replace("/*APP_CSS*/", css).replace("<script>/*APP_JS*/</script>", s
 page = page.replace("default-src 'none'", "default-src 'self'")
 out = root / "dist"
 out.mkdir(exist_ok=True)
-for scene in ["home", "listening", "running", "done", "review", "settings", "compact", "error", "narrow", "admin", "command", "update", "updaterow", "finished"]:
+for scene in ["home", "listening", "running", "done", "review", "settings", "compact", "error", "narrow", "admin", "command", "update", "updaterow", "setup", "setup-loading", "setup-paused", "setup-error", "setup-nocard", "setup-checking", "setup-ready", "finished"]:
     (out / ("preview-" + scene + ".html")).write_text(page.replace("location.hash.slice(1) || 'home'", repr(scene)),
                                                       encoding="utf-8")
 print(out)

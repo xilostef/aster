@@ -14,6 +14,8 @@ sealed class Probe
 {
     public string name = "", role = "", context = "";
     public bool password, singleLine;
+    // A control in Windows Settings that changes something when it is used.
+    public bool changes;
 }
 static class Guard
 {
@@ -133,6 +135,43 @@ static class Guard
         var root = GetAncestor(window, 2);
         return Deepest(below, at) ?? (root != window && root != IntPtr.Zero ? Deepest(AutomationElement.FromHandle(root), at) : null) ?? below;
     }
+    // A switch, slider or choice takes effect as soon as it is used. Links to other pages only offer Invoke, and the
+    // entries of the left menu are choices that only show a page. This does not depend on the Windows language.
+    public static bool Alters(AutomationElement e)
+    {
+        object pattern;
+        var c = e.Current;
+        // The pointer often hits the text, the picture or the slider's knob inside the control that reacts.
+        for (int up = 0; up < 4 && (c.ControlType == ControlType.Text || c.ControlType == ControlType.Image || c.ControlType == ControlType.Thumb); up++)
+        {
+            var parent = TreeWalker.ControlViewWalker.GetParent(e);
+            if (parent == null || parent == AutomationElement.RootElement)
+                return false;
+            e = parent;
+            c = e.Current;
+        }
+        if (c.ControlType == ControlType.TabItem || (c.ClassName ?? "").Contains("NavigationViewItem"))
+            return false;
+        return e.TryGetCurrentPattern(TogglePattern.Pattern, out pattern) || e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) ||
+               (c.ControlType == ControlType.Slider && e.TryGetCurrentPattern(RangeValuePattern.Pattern, out pattern));
+    }
+    static bool InSettings(int process)
+    {
+        using (var p = System.Diagnostics.Process.GetProcessById(process))
+            return p.ProcessName.Equals("SystemSettings", StringComparison.OrdinalIgnoreCase);
+    }
+    static readonly Regex wanted = new Regex(
+        @"(?i)\b(turn|switch|set|change|enable|disable|activate|deactivate|make|use|apply|choose|select|pick|increase|decrease|raise|lower|adjust|toggle)\b");
+    // Words that say nothing about which setting is meant.
+    static readonly Regex common = new Regex(
+        @"(?i)^(the|and|for|your|you|with|when|this|that|from|all|not|are|can|let|show|use|get|windows|setting|settings|image|images|automatically|apps?|my|on|off)$");
+    // The user's own words ask for a change and name this control: at least half of the words that matter.
+    static bool Requested(string goal, string control)
+    {
+        var words = Regex.Matches(control, @"\p{L}[\p{L}\p{N}]{2,}").Cast<Match>().Select(m => m.Value).Where(w => !common.IsMatch(w)).ToArray();
+        int said = words.Count(w => Regex.IsMatch(goal, @"(?i)\b" + Regex.Escape(w) + @"\b"));
+        return wanted.IsMatch(goal) && said > 0 && said * 2 >= words.Length;
+    }
     static Probe Read(Step s, bool deep)
     {
         var probe = new Probe();
@@ -170,6 +209,8 @@ static class Guard
                 if (probe.name == "" && !string.IsNullOrEmpty(c.HelpText))
                     probe.name = c.HelpText.Trim();
             }
+            // Arrow keys change a closed drop-down list. Clicking one only opens it.
+            probe.changes = InSettings(c.ProcessId) && (Alters(e) || (!s.Pointer && c.ControlType == ControlType.ComboBox));
             if (deep && (probe.role == "Button" || probe.role == "Hyperlink") && generic.IsMatch(probe.name))
                 probe.context = DialogText(e);
         }
@@ -254,6 +295,9 @@ static class Guard
             return false;
         if (system.IsMatch(title ?? ""))
             return true;
+        if (probe.changes && !Requested(asks, target) &&
+            (s.Pointer || (s.op == "key" && Regex.IsMatch(s.arg, "^(enter|space|up|down|left|right|home|end|page ?up|page ?down)$"))))
+            return true;
         // Dropping a file or list entry can move it somewhere else.
         if (s.op == "drag" && Regex.IsMatch(probe.role ?? "", "^(ListItem|TreeItem|DataItem)$"))
             return true;
@@ -272,6 +316,9 @@ static class Guard
         // A real accessibility label decides. The model's wording is used only when the control has no useful label.
         bool labelled = target.Length >= 3 && !Regex.IsMatch(target, @"^(button|edit|text|pane|group|document|image)$",
                                                              RegexOptions.IgnoreCase);
+        // These only show another part of the same app, even when the model calls them consequential.
+        if (s.Pointer && known && Regex.IsMatch(target, @"(?i)^\s*((open|close) navigation( menu)?|navigation menu|back|forward)\s*$"))
+            return false;
         // "Consequential" always asks. "Uncertain" asks unless Windows names a specific control, judged below.
         if (planned && s.risk != "routine" && !(s.risk == "uncertain" && known && labelled && s.op != "type"))
             return true;

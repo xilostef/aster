@@ -166,3 +166,15 @@ nav .nav:hover{color:#ecebf3}
 .credit{margin:14px 0 0;font-size:13px;font-weight:600;color:#cebfed;user-select:text}
 #version{color:#85838f;font-size:12px;padding:4px 6px;border-radius:8px;white-space:nowrap}#version:hover{color:#e9e7f2}#version.ready{color:#17131f;background:#cdbbfb;font-weight:600;padding:5px 11px}
 .notes{white-space:pre-wrap;line-height:1.55;margin-top:12px;max-height:300px;overflow-y:auto}#mini .said .what{white-space:normal;color:#e9e7f2}
+/* Setup */
+#setup{width:min(620px,calc(100% - 38px));margin:auto auto 0;padding-top:14px;min-height:0;overflow:auto;animation:fade .25s ease-out}
+#setup h1{font-size:clamp(24px,3.6vw,34px);letter-spacing:-1px}#setup .sub{margin-top:6px}
+.setupCard{margin-top:16px;border:1px solid var(--line);border-radius:14px;background:#17171c;overflow:hidden}
+.setupCard .stat{align-items:center}.setupCard .stat span{flex:none}.setupCard .stat b{flex:1;min-width:0}.setupCard .secondary{padding:5px 11px;font-size:12px;flex:none}
+#setupProgress{padding:6px 14px 12px}#setupProgress .planBar{height:6px}
+.setupLine{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:#c6c5d0;font-variant-numeric:tabular-nums}
+#setupTrouble{padding:12px 14px;font-size:13px;line-height:1.5;color:#ffcf96;background:#f4af5714;user-select:text}
+#setup .actions{margin:14px 0 0}#setup .hint{font-size:12px}
+#setup:not([hidden])~#composeArea{margin:18px 0 auto}
+.compact #setup{display:none!important}
+.reduce #setup{animation:none}

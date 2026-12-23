@@ -28,6 +28,17 @@
   <h1 id="greeting">How can I help?</h1>
   <div class="sub" id="prompt">Type a task below</div>
  </section>
+ <section id="setup" aria-labelledby="setupTitle" hidden>
+  <h1 id="setupTitle"></h1>
+  <p class="sub" id="setupText"></p>
+  <div class="setupCard">
+   <div id="setupFacts"></div>
+   <div id="setupProgress" hidden><div class="planBar" id="setupBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Setup progress"><i></i></div><div class="setupLine"><span id="setupPart"></span><span class="space"></span><span id="setupLeft"></span></div></div>
+   <p id="setupTrouble" role="alert" hidden></p>
+  </div>
+  <div class="actions" id="setupActions"></div>
+  <p class="hint" id="setupHint"></p>
+ </section>
  <section id="conversation" hidden>
   <div class="taskHead"><div><div class="kicker" id="activity">Current task</div><h2 id="taskTitle"></h2></div>
     <button id="bookmark" class="tool" data-cmd="bookmark" data-icon="star" title="Save command" aria-label="Save command"></button>

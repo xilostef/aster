@@ -93,6 +93,7 @@ for (let i = 0; i < 10; i++)
 }
 let settings, draft, current, running = false, paused = false, modal = '', reviewId, saved = [], tasks = [], timer,
                               returnFocus, lastState = 'Ready', compact = false;
+let setup = {state : 'hidden'};
 let screenOnly = false, speech = false, plan = null, thought = '', listening = false, warmed = 0, usageTimer, update = null;
 const input = $('input'), panel = $('panel'), popup = $('popup'), foot = $('dialogFoot');
 function toast(text, kind = 'info', stay = false)
@@ -117,8 +118,16 @@ function sync()
     $('listen').hidden = running;
     $('run').disabled = !input.value.trim();
     $('examples').hidden = !!current || running;
-    $('home').hidden = !!current || running;
-    $('conversation').hidden = !current;
+    // A task that needs the model leads to setup, which then shows the answer.
+    const settingUp = setup.state !== 'hidden' && !running && (!current || current.outcome === 'Needs setup');
+    $('home').hidden = !!current || running || settingUp;
+    $('conversation').hidden = !current || settingUp;
+    $('setup').hidden = !settingUp;
+    if (settingUp)
+    {
+        $('examples').hidden = true;
+        drawSetup()
+    }
     $('state').textContent = paused    ? 'Paused'
                              : running ? lastState
                              : speech  ? 'Speaking'
@@ -170,6 +179,99 @@ function sync()
     $('activity').textContent = current?.outcome || 'Current task';
     $('taskTitle').textContent = current?.goal || 'Listening…';
     $('taskTitle').title = current?.goal || '';
+}
+const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.round(bytes / 1e6) + ' MB';
+function minutes(seconds)
+{
+    if (seconds < 0)
+        return '';
+    if (seconds < 60)
+        return 'less than a minute left';
+    const m = Math.round(seconds / 60);
+    return m < 60 ? 'about ' + m + (m === 1 ? ' minute left' : ' minutes left') : 'about ' + Math.floor(m / 60) + ' h ' + m % 60 + ' min left';
+}
+function drawSetup()
+{
+    const d = setup, state = d.state;
+    if (state === 'hidden')
+        return;
+    const loading = state === 'loading', checking = state === 'checking', ready = state === 'ready', started = state === 'paused' || state === 'error';
+    const trouble = state === 'error' ? d.error : ready || loading || checking ? '' : d.cardProblem || d.folderProblem;
+    // Missing disk space does not lock the button: a click checks again.
+    const blocked = !!(d.cardProblem || d.checking);
+    $('setupTitle').textContent = ready      ? 'Aster is ready'
+                                  : loading  ? 'Setting up Aster'
+                                  : checking ? 'Starting the AI model'
+                                  : started  ? (state === 'error' ? 'Setup stopped' : 'Setup is paused')
+                                             : 'Welcome to Aster';
+    $('setupText').textContent = ready      ? 'It runs on this PC. Try a first task and watch it work. F8 stops it at any time.'
+                                 : loading  ? 'You can close this window. The download goes on in the tray.'
+                                 : checking ? 'This takes up to a minute.'
+                                 : started  ? 'Everything downloaded so far is kept.'
+                                            : 'One download, and Aster can see your screen and work for you.';
+    if (current && !ready)
+        $('setupText').textContent = current.answer || $('setupText').textContent;
+    const facts = $('setupFacts');
+    facts.replaceChildren();
+    facts.hidden = ready || loading || checking;
+    const fact = (label, value, control) => {
+        const line = node('div', 'stat');
+        line.append(node('span', '', label), node('b', '', value));
+        if (control)
+            line.append(control);
+        facts.append(line)
+    };
+    if (!facts.hidden)
+    {
+        fact('Graphics card', d.checking ? 'Checking…' : d.card || 'Not found');
+        fact('AI model', d.model);
+        fact('Download', d.need ? size(d.need) + (d.done ? ' left' : '') : 'Nothing left to download');
+        const change = button('Change', () => send('setupFolder'));
+        change.setAttribute('aria-label', 'Change the folder');
+        fact('Save to', d.folder, change);
+    }
+    const share = d.total ? Math.min(100, d.done / d.total * 100) : 0;
+    $('setupProgress').hidden = !(loading || (started && d.done));
+    $('setupBar').firstChild.style.width = share + '%';
+    $('setupBar').setAttribute('aria-valuenow', Math.floor(share));
+    $('setupPart').textContent = size(d.done || 0) + ' of ' + size(d.total || 0) + (loading && d.part ? '  ·  ' + d.part : '');
+    $('setupLeft').textContent = loading && d.speed ? size(d.speed) + '/s  ·  ' + minutes(d.left) : '';
+    $('setupTrouble').textContent = trouble;
+    $('setupTrouble').hidden = !trouble;
+    document.querySelector('.setupCard').hidden = ready || checking;
+    const actions = [];
+    const main = (text, action) => {
+        const b = button(text, () => {
+            // The question that led here is answered.
+            current = null;
+            send(action)
+        }, 'primary');
+        b.disabled = !ready && blocked;
+        actions.push(b)
+    };
+    if (ready)
+        main('Draw a house in Paint', 'setupFirst'), actions.push(button('Not now', () => send('setupClose')));
+    else if (loading)
+        actions.push(button('Pause', () => send('setupPause')));
+    else if (!checking)
+    {
+        main(started ? 'Continue' : 'Set up Aster', 'setupStart');
+        if (d.cardProblem)
+            actions.push(button('Check again', () => send('setupCard')));
+        if (!started)
+            actions.push(button('I already have the model', () => send('setupFolder')));
+        actions.push(button('Not now', () => send('setupClose')));
+    }
+    // Progress arrives four times a second. The buttons stay in place, so that a click or the keyboard focus is not lost.
+    const shown = actions.map(b => b.textContent + b.disabled).join();
+    if ($('setupActions').dataset.shown !== shown)
+    {
+        $('setupActions').dataset.shown = shown;
+        $('setupActions').replaceChildren(...actions)
+    }
+    $('setupHint').textContent = ready || checking ? ''
+                                                   : 'Parts come from GitHub, Hugging Face, PyPI and python.org. No account is needed. ' +
+                                                     'Timers, sums and opening apps already work below.';
 }
 // The version is always visible. It turns into an update button when GitHub has a newer release.
 function drawVersion()
@@ -591,8 +693,13 @@ function drawSettings(page)
     {
         toggle('Enable screen tasks', 'The latest primary display and task context go to the selected model.',
                'vision');
+        if (!settings.local)
+            panel.append(row('Built-in model', settings.localLabel + ' · not installed yet', button('Set up', () => {
+                                 dismiss();
+                                 send('setupOpen')
+                             })));
         if (settings.local)
-            panel.append(row('Built-in model', 'Qwen3.5 27B · runs on this computer', button('Use local', () => {
+            panel.append(row('Built-in model', settings.localLabel + ' · runs on this computer', button('Use local', () => {
                                  draft.url = settings.localUrl;
                                  draft.model = settings.localId;
                                  draft.key = '';
@@ -840,10 +947,18 @@ document.addEventListener('keydown', e => {
 host.addEventListener('message', ({data : {type, data : d}}) => {
     switch (type)
     {
-    case 'settings':
+    case 'settings': {
+        // Setup finished while Settings is open: keep the edits, but do not switch the new model off again on saving.
+        const installed = draft && settings && !settings.local && d.local;
         settings = d;
         saved = d.saved || [];
+        if (installed)
+        {
+            Object.assign(draft, {vision : d.prefs.vision, voice : d.prefs.voice, url : d.endpoint, model : d.model});
+            drawSettings(tab)
+        }
         break;
+    }
     case 'openSettings':
         showDialog('settings', 'Settings');
         draft = {...settings.prefs, url : settings.endpoint, model : settings.model, key : '', startup : settings.startup};
@@ -992,6 +1107,9 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
                                                      'scaleY(' + Math.max(.18, Math.min(1, v * (1.6 - Math.abs(i - 2) * .28))) + ')');
         return
     }
+    case 'setup':
+        setup = d;
+        break;
     case 'update':
         update = d;
         $('updateRow')?.replaceWith(updateRow());

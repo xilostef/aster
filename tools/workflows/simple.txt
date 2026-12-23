@@ -1,0 +1,11 @@
+# Ten simple tasks for checking a release. Nothing is saved, sent or deleted. Refuse any request to change a setting.
+open ms paint and draw a house
+open ms paint and draw a smiling face
+open Calculator and work out 17 times 26
+open Calculator and switch it to scientific mode
+open Settings and find out which Windows version is installed
+open Settings and show the display page
+open File Explorer and go to the Pictures folder
+open https://example.org and tell me the page heading
+open https://en.wikipedia.org and search for Saturn
+what program is in front right now?

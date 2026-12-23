@@ -11,16 +11,30 @@ static class Local
 {
     public static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     // model-folder.txt lets an installed copy reuse an existing model folder without copying 18 GB.
-    public static readonly string Folder = ModelFolder();
+    public static string Folder { get; private set; }
+    static Local()
+    {
+        Folder = ModelFolder();
+    }
+    // Takes effect at the next load, so close the server first.
+    public static void UseFolder(string path)
+    {
+        Folder = path;
+    }
     // ASTER_PORT lets a development copy run its own model server next to an installed one.
-    static readonly int Port = OwnPort();
+    public static readonly int Port = OwnPort();
     static int OwnPort()
     {
         int port;
         return int.TryParse(Environment.GetEnvironmentVariable("ASTER_PORT"), out port) && port > 1024 && port < 65536 ? port : 18647;
     }
     public static readonly string Url = "http://127.0.0.1:" + Port + "/v1/chat/completions";
-    public const string Model = "Qwen3.5-27B";
+    public static string Model
+    {
+        get {
+            return Catalog.Model.id;
+        }
+    }
     public static readonly string Secret = Guid.NewGuid().ToString("N");
     public static int IdleMinutes = 5;
     static Process server;
@@ -46,14 +60,18 @@ static class Local
     public static bool Installed
     {
         get {
-            return File.Exists(Path.Combine(Folder, "llama-server.exe")) && ReadyFile("vision.gguf", 16740812704L) &&
-                   ReadyFile("mmproj.gguf", 927607040L);
+            return File.Exists(Path.Combine(Folder, "llama-server.exe")) && HasModel();
         }
     }
-    static bool ReadyFile(string path, long size)
+    static long Length(string path)
     {
-        var f = new FileInfo(Path.Combine(Folder, path));
-        return f.Exists && f.Length == size;
+        var f = new FileInfo(path);
+        return f.Exists ? f.Length : -1;
+    }
+    public static bool HasModel(Func<string, long> length = null, string folder = null)
+    {
+        length = length ?? Length;
+        return new[] { Catalog.Model.model, Catalog.Model.vision }.All(p => length(Path.Combine(folder ?? Folder, p.file)) == p.size);
     }
     public static bool Running
     {
@@ -92,7 +110,7 @@ static class Local
     public static async Task Load(CancellationToken token)
     {
         if (!Installed)
-            throw new Exception("Local model files incomplete. Run the local setup first.");
+            throw new Exception("The AI model is not installed yet.");
         Task t;
         lock (gate)
         {
@@ -123,7 +141,7 @@ static class Local
         var watch = Stopwatch.StartNew();
         if (!Running)
         {
-            var args = "-m vision.gguf --mmproj mmproj.gguf --host 127.0.0.1 --port " + Port + " -a " + Model +
+            var args = "-m \"" + Path.Combine(Folder, "vision.gguf") + "\" --mmproj \"" + Path.Combine(Folder, "mmproj.gguf") + "\" --host 127.0.0.1 --port " + Port + " -a " + Model +
                        " -ngl 99 -c 8192 -np 1 --reasoning off --no-webui --sleep-idle-seconds " +
                        Math.Max(60, IdleMinutes * 60) + " --api-key " + Secret;
             var p = Process.Start(new ProcessStartInfo(Path.Combine(Folder, "llama-server.exe"), args) {
@@ -141,7 +159,7 @@ static class Local
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
             server = p;
-            Diag.Write("Model", "Starting llama-server, idle sleep " + IdleMinutes + " min");
+            Diag.Write("Model", "Starting " + Model + ", idle sleep " + IdleMinutes + " min");
         }
         using (var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }))
         {
@@ -261,7 +279,9 @@ static class British
     public static string PythonPath
     {
         get {
-            return File.Exists(Python) ? Python : "python.exe";
+            // Setup puts a private copy next to the models. Folders from before 1.3 use the installed one.
+            var own = Path.Combine(Local.Folder, "python", "python.exe");
+            return File.Exists(own) ? own : File.Exists(Python) ? Python : "python.exe";
         }
     }
     public static bool Available
