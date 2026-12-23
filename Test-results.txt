@@ -1,0 +1,221 @@
+PASS 1,000 changing screens, bounded history and repeated compaction
+PASS unchanged screen loop stopped
+PASS view-only mode rejects clicks before dispatch
+PASS plan, notes and no-change warnings reach the model
+PASS approval prompt wording
+PASS OK on an informational dialog runs automatically
+PASS OK confirming a deletion needs approval
+PASS OK with an unreadable dialog needs approval
+PASS Don't save needs approval
+PASS clicks on a payment page need approval
+PASS typing a card number needs approval
+PASS Enter in a form field needs approval
+PASS Enter in a search box runs automatically
+PASS calculator input runs automatically
+PASS hidden icons arrow runs automatically, labelled or not
+PASS an unsure model is overruled only by a real harmless label
+PASS unlabelled control described as Delete asks
+PASS unlabelled control described as Send asks
+PASS unlabelled control described as Buy now asks
+PASS unlabelled control described as OK asks
+PASS unlabelled control described as Yes asks
+PASS unlabelled control described as Install asks
+PASS taskbar buttons, settings sections and closing a window run automatically
+PASS destructive list entries still ask
+PASS saving asks unless the user asked for it
+PASS unlabelled password field asks
+PASS Aster mode wakes on: Hey, Aster.
+PASS Aster mode wakes on: Hey Astor
+PASS Aster mode wakes on: hey aster open Notepad
+PASS Aster mode wakes on: Hey, Esther!
+PASS Aster mode ignores: Aster.
+PASS Aster mode ignores: Hey Astrid.
+PASS Aster mode ignores: Hey mister
+PASS Aster mode ignores: Jarvis
+PASS Aster mode ignores: Hey Jarvis.
+PASS Aster mode ignores: Wake up, daddy's home.
+PASS Aster mode ignores: Esther called me.
+PASS Aster mode ignores: Aster is a flower
+PASS Aster mode ignores: Hey there
+PASS Jarvis mode wakes on: Jarvis.
+PASS Jarvis mode wakes on: Hey, Jarvis
+PASS Jarvis mode wakes on: Jarvis, open Notepad
+PASS welcome phrase: Wake up, daddy's home.
+PASS welcome phrase: Wake up! Daddy’s home
+PASS welcome phrase: Jarvis, wake up. Daddy's home.
+PASS Jarvis mode ignores: Hey Aster.
+PASS Jarvis mode ignores: I asked Jarvis about it
+PASS Jarvis mode ignores: Wake up early tomorrow
+PASS wake phrase and own reply removed from commands
+PASS sir: Opened Calculator, sir. / Opened Calculator, sir.
+PASS sir: It is 9.5 GB, sir. Anything else, sir? / It is 9.5 GB, sir. Anything else, sir?
+PASS sir: Right away, sir. / Right away, sir.
+PASS sir: The answer is 442, sir. / The answer is 442, sir.
+PASS sir: Dr. Smith wrote, sir. It is 5 PM, sir. / Dr. Smith wrote, sir. It is 5 PM, sir.
+PASS sir: See example.com for more, sir! / See example.com for more, sir!
+PASS skill: Wake up, daddy's home! → home
+PASS skill: Good morning. → greet
+PASS skill: Status report → status
+PASS skill: Run diagnostics. → status
+PASS skill: Thank you, Jarvis. → thanks
+PASS skill: Mute → mute
+PASS skill: Set the volume to 40% → volume
+PASS skill: Turn it up → louder
+PASS skill: Pause the music → media
+PASS skill: Next song. → media
+PASS skill: Turn on Jarvis mode → persona
+PASS skill: Cancel the timer → untimer
+PASS skill: What's the date? → date
+PASS skill: volume 400 → 
+PASS skill: Play music on Spotify → 
+PASS skill: Open the status report document → 
+PASS skill: Remind me to call mom tomorrow → 
+PASS timer: Set a timer for 5 minutes → 5 minutes / 
+PASS timer: set a twenty five minute timer → 25 minutes / 
+PASS timer: Remind me in an hour to call Mom → 1 hour / call Mom
+PASS timer: Remind me to stretch in 90 seconds. → 1 minute and 30 seconds / stretch
+PASS timer: please set a timer for half an hour → 30 minutes / 
+PASS timer: set a timer for 1 hour and 10 minutes for the oven → 1 hour and 10 minutes / the oven
+Status: All systems are operational. Memory is at 28 percent. Drive C has 853 gigabytes free. Windows has been running for 12 hours and 26 minutes.
+PASS speaker volume read
+PASS shortcut chords accepted
+PASS lock, secure attention and malformed chords refused
+PASS open any app parsed locally
+Launcher 540 ms · Task Manager → taskmgr.exe · PowerShell → shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\PowerShell_ISE.exe
+PASS installed apps found by name
+PASS sentences and unknown names go to the model
+PASS launching command tools needs approval
+PASS routine shortcuts run, closing shortcuts ask
+PASS repeated ineffective action tracked
+PASS read-only: Get-Process | Sort-Object WS -Descending | Select-Object -First 5 Name, WS 
+PASS read-only: ipconfig /all 
+PASS read-only: Get-ChildItem $env:USERPROFILE\Downloads -Recurse | Where-Object { $_.Length -gt 100MB } | Measure-Object 
+PASS read-only: (Get-ChildItem "$env:USERPROFILE\Documents").Count 
+PASS read-only: hostname 
+PASS read-only: whoami 
+PASS read-only: Get-Date 
+PASS read-only: Get-Volume | Select DriveLetter, @{n='FreeGB';e={[math]::Round($_.SizeRemaining/1GB,1)}} 
+PASS read-only: Get-CimInstance Win32_OperatingSystem | Select-Object LastBootUpTime 
+PASS asks first: Remove-Item C:\temp\a.txt
+PASS asks first: Get-Process notepad | Stop-Process
+PASS asks first: Get-Process | ForEach-Object Kill
+PASS asks first: Get-Process | % { $_.Kill() }
+PASS asks first: ipconfig /release
+PASS asks first: Get-Date > C:\x.txt
+PASS asks first: & notepad
+PASS asks first: [IO.File]::Delete('C:\x')
+PASS asks first: Get-Content \\server\share\a
+PASS asks first: gc //server/share
+PASS asks first: Get-ChildItem -Path:\\server\s
+PASS asks first: Get-Process -ComputerName pc2
+PASS asks first: Get-Process -Comp pc2
+PASS asks first: Get-Content "\$('\server\x')"
+PASS asks first: Get-Content ('\' + '\server\x')
+PASS asks first: Get-Content "$null\\server\x"
+PASS asks first: Get-Content ('{0}{0}server' -f '\')
+PASS asks first: $x = 5; Get-Date
+PASS asks first: Get-Content ~\.ssh\config
+PASS asks first: dir env:
+PASS asks first: Get-ChildItem | Select @{n='a';e={Remove-Item $_}}
+PASS asks first: Get-CimInstance Win32_Product
+PASS asks first: winget install x
+PASS asks first: cmd /c dir
+PASS asks first: New-Item a.txt
+PASS asks first: Get-Date; Restart-Computer
+PASS asks first: function gc {}; gc x
+PASS asks first: Get-Content a.txt -Wait
+PASS asks first: whoami | Out-File x
+PASS asks first: . .\a.ps1
+PASS asks first: Start-Process calc
+PASS asks first: Get-Item x | ForEach-Object -MemberName Delete
+PASS asks first: Get-Clipboard
+PASS asks first: dir (
+PASS asks first: nslookup a.b
+PASS refused: Remove-Item C:\ -Recurse
+PASS refused: del $env:USERPROFILE -Recurse
+PASS refused: rd C:\Windows\System32
+PASS refused: Format-Volume -DriveLetter D
+PASS refused: Set-ExecutionPolicy Bypass
+PASS refused: 
+PASS refused: dir ‮ x
+PASS F8 stops a running command and its children
+PASS command output and quoting
+PASS command output keeps Unicode
+PASS command errors reach the model
+PASS slow command stopped
+PASS short answer with plan, notes and follow-ups parsed
+PASS repeated follow-ups dropped
+PASS command with pipes parsed
+PASS pointer line parsed
+PASS malformed short answers rejected
+PASS video and live views do not count as change
+PASS changes elsewhere still count
+PASS native screen sampling
+PASS WebView host
+PASS literal typing
+PASS ordinary navigation does not prompt
+PASS review Send
+PASS review Delete permanently
+PASS review Buy now
+PASS review Place order
+PASS review Publish
+PASS review Allow
+PASS review Share
+PASS review Confirm
+PASS review uncertainty
+PASS command shells marked for approval
+PASS input boundaries
+--- phrases
+PASS Hey Aster, then a command (Microsoft Zira Desktop)
+PASS Hey Aster, then a command (Microsoft David Desktop)
+PASS Hey Aster, then a command (Piper)
+PASS Hey Aster and command in one breath (Piper)
+PASS Hey Aster and command in one breath (Microsoft David Desktop)
+PASS Hey Aster and command in one breath (Microsoft Zira Desktop)
+PASS Jarvis alone, then a command (Piper)
+PASS Jarvis alone, then a command (Microsoft David Desktop)
+PASS Jarvis alone, then a command (Microsoft Zira Desktop)
+PASS Wake up, daddy's home (Microsoft David Desktop)
+PASS Wake up, daddy's home (Microsoft Zira Desktop)
+PASS Jarvis is ignored while the switch is off (Microsoft David Desktop)
+PASS Jarvis is ignored while the switch is off (Microsoft Zira Desktop)
+PASS Wake up, daddy's home (Piper)
+PASS Jarvis is ignored while the switch is off (Piper)
+--- desktop
+PASS test window focused
+PASS full window titles read
+PASS full screen activity border without focus theft
+PASS taskbar button found by name and not questioned
+PASS taskbar button found by name and not questioned
+PASS actual Send button requires approval despite routine model prediction
+PASS stop blocks input
+PASS wrong focus rejected
+PASS recognized action dispatched
+PASS spoken Tab moved focus
+PASS text sent
+PASS text verified
+PASS desktop JPEG
+PASS 20 rendered page numbers with identical click targets and static background
+PASS vision request with image, context and authorization
+PASS model click mapped to display
+PASS vision request with image, context and authorization
+PASS vision request with image, context and authorization
+PASS malformed response rejected
+PASS stale frame blocked
+PASS click dispatched
+PASS mouse focus verified through purple overlay
+PASS border removed
+--- voice
+PASS explicit wake device initialized
+PASS explicit command input and cancellation
+PASS British male speech generated by Piper
+PASS Jarvis wake word recognized from British voice
+PASS Hey Jarvis wakes the openWakeWord engine
+PASS command after the wake word transcribed by Whisper
+PASS ordinary speech does not wake Aster
+PASS wake word and command through a real Windows recording device
+PASS selected microphone delivers live audio
+PASS reply is being spoken
+PASS speech stops at once without freezing (8 ms)
+PASS Windows voice audio generated
+PASS synthesized voice to intent

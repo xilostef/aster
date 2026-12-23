@@ -1,0 +1,10 @@
+# Harmless everyday workflows. Nothing is saved, sent or deleted.
+Open Calculator and calculate 17 times 26, then tell me the result.
+In Calculator, compute 1234 plus 5678, then multiply that result by 3, and tell me the final number.
+Open Notepad and tell me which menus are in its menu bar.
+@launch explorer.exe
+Go to the Documents folder in File Explorer and tell me the names of three folders you can see there.
+@launch https://example.com
+Read the main heading on the current web page and tell me what the link on the page says.
+Click the link on this page and tell me the main heading of the page that opens.
+Summarize what this web page is about in one sentence.

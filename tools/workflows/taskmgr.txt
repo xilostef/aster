@@ -1,0 +1,6 @@
+﻿Open Task Manager
+Using Task Manager, tell me which app is using the most memory right now.
+Open Settings
+In Settings, go to the Bluetooth & devices page and tell me whether Bluetooth is on.
+Open Snipping Tool
+Start Calculator, then work out 365 times 24 and tell me the answer.

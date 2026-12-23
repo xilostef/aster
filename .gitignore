@@ -1,0 +1,15 @@
+/Aster.exe
+/AsterCore.dll
+/Setup.exe
+/Local
+/.webview
+/logs
+/preferences.json
+/commands.json
+/microphone.txt
+/control.txt
+/wake-off.txt
+/results*.txt
+/dist
+/voice*.txt
+/workflow-*.txt

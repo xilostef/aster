@@ -1,0 +1,8 @@
+﻿# Multi-step workflows. Nothing is saved, sent or deleted.
+Open Calculator and calculate 17 times 26, then tell me the result.
+In Calculator, compute 1234 plus 5678, then multiply that result by 3, and tell me the final number.
+@launch explorer.exe
+In File Explorer, open the Documents folder, then open the folder named Codex inside it, and tell me which folders it contains.
+@launch https://en.wikipedia.org/wiki/Main_Page
+On this Wikipedia page, search for Leeds and tell me which county the article says Leeds is in.
+Scroll down the current article and tell me the first section heading after the introduction.

@@ -1,0 +1,3 @@
+﻿Open Task Manager
+Using Task Manager, tell me which app is using the most memory right now.
+Open Snipping Tool

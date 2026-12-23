@@ -1,0 +1,381 @@
+#define UNICODE
+#define _UNICODE
+#include <algorithm>
+#include <atomic>
+#include <cwctype>
+#include <map>
+#include <string>
+#include <vector>
+#include <windows.h>
+using namespace std;
+#define API extern "C" __declspec(dllexport)
+static atomic<bool> stopped{true};
+static atomic<unsigned> generation{0};
+API void Arm()
+{
+    ++generation;
+    stopped = false;
+}
+API void Halt()
+{
+    stopped = true;
+}
+static bool cancelled()
+{
+    return stopped || (GetAsyncKeyState(VK_F8) & 0x8000);
+}
+static wstring normalize(wstring v)
+{
+    transform(v.begin(), v.end(), v.begin(), [](wchar_t c) { return towlower(c); });
+    while (!v.empty() && wcschr(L".!? ", v.back()))
+        v.pop_back();
+    if (v.find(L"please ") == 0)
+        v.erase(0, 7);
+    return v;
+}
+static const map<wstring, wstring> apps = {{L"notepad", L"notepad.exe"},
+                                           {L"calculator", L"calc.exe"},
+                                           {L"paint", L"mspaint.exe"},
+                                           {L"file explorer", L"explorer.exe"}};
+static const map<wstring, pair<int, int>> keys = {{L"enter", {0, VK_RETURN}},
+                                                  {L"escape", {0, VK_ESCAPE}},
+                                                  {L"tab", {0, VK_TAB}},
+                                                  {L"shift tab", {VK_SHIFT, VK_TAB}},
+                                                  {L"backspace", {0, VK_BACK}},
+                                                  {L"down", {0, VK_DOWN}},
+                                                  {L"up", {0, VK_UP}},
+                                                  {L"left", {0, VK_LEFT}},
+                                                  {L"right", {0, VK_RIGHT}},
+                                                  {L"home", {0, VK_HOME}},
+                                                  {L"end", {0, VK_END}},
+                                                  {L"space", {0, VK_SPACE}},
+                                                  {L"address bar", {VK_CONTROL, 'L'}},
+                                                  {L"find", {VK_CONTROL, 'F'}},
+                                                  {L"select all", {VK_CONTROL, 'A'}},
+                                                  {L"new tab", {VK_CONTROL, 'T'}},
+                                                  {L"undo", {VK_CONTROL, 'Z'}},
+                                                  {L"save", {VK_CONTROL, 'S'}},
+                                                  {L"back", {VK_MENU, VK_LEFT}}};
+// Shortcut chords: "ctrl+shift+esc", "win", "alt+tab", "f5", "ctrl+l", plus the legacy names above.
+static bool chord(wstring v, vector<WORD> &mods, WORD &base)
+{
+    mods.clear();
+    base = 0;
+    auto legacy = keys.find(v);
+    if (legacy != keys.end())
+    {
+        if (legacy->second.first)
+            mods.push_back((WORD)legacy->second.first);
+        base = (WORD)legacy->second.second;
+        return true;
+    }
+    static const map<wstring, WORD> named = {
+        {L"enter", VK_RETURN}, {L"return", VK_RETURN}, {L"esc", VK_ESCAPE}, {L"escape", VK_ESCAPE},
+        {L"tab", VK_TAB}, {L"backspace", VK_BACK}, {L"delete", VK_DELETE}, {L"del", VK_DELETE},
+        {L"insert", VK_INSERT}, {L"home", VK_HOME}, {L"end", VK_END}, {L"pageup", VK_PRIOR},
+        {L"page up", VK_PRIOR}, {L"pgup", VK_PRIOR}, {L"pagedown", VK_NEXT}, {L"page down", VK_NEXT},
+        {L"pgdn", VK_NEXT}, {L"up", VK_UP}, {L"down", VK_DOWN}, {L"left", VK_LEFT}, {L"right", VK_RIGHT},
+        {L"space", VK_SPACE}, {L"win", VK_LWIN}, {L"windows", VK_LWIN}, {L"start", VK_LWIN},
+        {L"menu", VK_APPS}, {L"apps", VK_APPS}, {L"plus", VK_OEM_PLUS}, {L"minus", VK_OEM_MINUS},
+        {L"comma", VK_OEM_COMMA}, {L"period", VK_OEM_PERIOD}};
+    static const map<wstring, WORD> modifiers = {{L"ctrl", VK_CONTROL}, {L"control", VK_CONTROL},
+                                                 {L"shift", VK_SHIFT}, {L"alt", VK_MENU},
+                                                 {L"win", VK_LWIN}, {L"windows", VK_LWIN}};
+    vector<wstring> parts;
+    size_t from = 0;
+    for (size_t i = 0; i <= v.size(); i++)
+        if (i == v.size() || v[i] == L'+')
+        {
+            auto t = v.substr(from, i - from);
+            while (!t.empty() && t.front() == L' ')
+                t.erase(0, 1);
+            while (!t.empty() && t.back() == L' ')
+                t.pop_back();
+            if (t.empty())
+                return false;
+            parts.push_back(t);
+            from = i + 1;
+        }
+    if (parts.empty() || parts.size() > 4)
+        return false;
+    for (size_t i = 0; i + 1 < parts.size(); i++)
+    {
+        auto m = modifiers.find(parts[i]);
+        if (m == modifiers.end() || find(mods.begin(), mods.end(), m->second) != mods.end())
+            return false;
+        mods.push_back(m->second);
+    }
+    auto &last = parts.back();
+    auto n = named.find(last);
+    if (n != named.end())
+        base = n->second;
+    else if (last.size() == 1 && iswalnum(last[0]) && last[0] < 128)
+    {
+        // Bare letters and digits belong to type, not key.
+        if (mods.empty())
+            return false;
+        base = (WORD)towupper(last[0]);
+    }
+    else if (last.size() >= 2 && last.size() <= 3 && last[0] == L'f' && iswdigit(last[1]))
+    {
+        int f = _wtoi(last.c_str() + 1);
+        if (f < 1 || f > 24)
+            return false;
+        base = (WORD)(VK_F1 + f - 1);
+    }
+    else
+        return false;
+    bool win = find(mods.begin(), mods.end(), (WORD)VK_LWIN) != mods.end();
+    bool ctrl = find(mods.begin(), mods.end(), (WORD)VK_CONTROL) != mods.end();
+    bool alt = find(mods.begin(), mods.end(), (WORD)VK_MENU) != mods.end();
+    // Locking the PC or the secure attention sequence would take the desktop away from the user.
+    if ((win && base == 'L') || (ctrl && alt && base == VK_DELETE))
+        return false;
+    return true;
+}
+static bool appName(const wstring &v)
+{
+    return !v.empty() && v.size() <= 80 && none_of(v.begin(), v.end(), [](wchar_t c) { return c < 32 || c == 127; });
+}
+API const wchar_t *Local(const wchar_t *raw)
+{
+    static thread_local wstring result;
+    wstring s = normalize(raw);
+    result = L"";
+    // Any "open X": the app launcher decides whether X is an installed app, else the task goes to the model.
+    for (auto p : {L"open ", L"start ", L"launch ", L"run "})
+        if (s.find(p) == 0 && appName(s.substr(wcslen(p))) && s.find(L"http") == wstring::npos)
+            result = L"open|" + s.substr(wcslen(p));
+    if (s == L"scroll down" || s == L"scroll up")
+        result = L"scroll|" + s.substr(7);
+    vector<WORD> m;
+    WORD b;
+    if (s.find(L"press ") == 0 && chord(s.substr(6), m, b))
+        result = L"key|" + s.substr(6);
+    if (s.find(L"type ") == 0)
+        result = L"type|" + wstring(raw).substr(wstring(raw).find(L' ') == 6 ? 12 : 5);
+    if (s == L"click here")
+        result = L"here|";
+    if (s == L"what time is it" || s == L"tell me the time")
+        result = L"time|";
+    if (s == L"stop" || s == L"cancel")
+        result = L"stop|";
+    return result.c_str();
+}
+API int Valid(const wchar_t *op, const wchar_t *arg, int x, int y)
+{
+    wstring k(op), v(arg);
+    if (k == L"open")
+        return appName(v);
+    if (k == L"key")
+    {
+        vector<WORD> m;
+        WORD b;
+        return chord(v, m, b);
+    }
+    if (k == L"type")
+        return !v.empty() && v.size() <= 1000 && none_of(v.begin(), v.end(), [](wchar_t c) {
+            return c < 32 || c == 127 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+        });
+    if (k == L"scroll" && v != L"up" && v != L"down")
+        return false;
+    return (k == L"scroll" || ((k == L"click" || k == L"double" || k == L"right" || k == L"move") && v.empty())) &&
+           x >= 0 && x < GetSystemMetrics(0) && y >= 0 && y < GetSystemMetrics(1);
+}
+static INPUT key(WORD vk, WORD ch = 0, bool release = false)
+{
+    INPUT i{};
+    i.type = INPUT_KEYBOARD;
+    i.ki.wVk = vk;
+    i.ki.wScan = ch;
+    i.ki.dwFlags = (ch ? KEYEVENTF_UNICODE : 0) | (release ? KEYEVENTF_KEYUP : 0);
+    return i;
+}
+static INPUT mouse(DWORD flags, int delta = 0)
+{
+    INPUT i{};
+    i.type = INPUT_MOUSE;
+    i.mi.dwFlags = flags;
+    i.mi.mouseData = delta;
+    return i;
+}
+static bool sendBatch(INPUT *events, UINT n)
+{
+    UINT sent = SendInput(n, events, sizeof(INPUT));
+    if (sent == n)
+        return true;
+    for (UINT j = sent; j < n; j++)
+    {
+        auto &e = events[j];
+        if (e.type == INPUT_KEYBOARD ? (e.ki.dwFlags & KEYEVENTF_KEYUP)
+                                     : (e.mi.dwFlags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP)))
+            SendInput(1, &e, sizeof e);
+    }
+    return false;
+}
+static bool ready(HWND target)
+{
+    if (cancelled() || !target || GetForegroundWindow() != target)
+        return false;
+    for (int vk : {VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON})
+        if (GetAsyncKeyState(vk) & 0x8000)
+            return false;
+    return true;
+}
+API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target)
+{
+    auto epoch = generation.load();
+    if (!Valid(op, arg, x, y) || cancelled())
+        return 0;
+    wstring k(op), v(arg);
+    if (k == L"open")
+    {
+        if (!apps.count(v))
+            return 0;
+        wchar_t base[MAX_PATH] = {};
+        if (k == L"open" && v == L"file explorer")
+            GetWindowsDirectoryW(base, MAX_PATH);
+        else
+            GetSystemDirectoryW(base, MAX_PATH);
+        auto path = wstring(base) + L"\\" + apps.at(v);
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        if (cancelled() ||
+            !CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+            return 0;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 1;
+    }
+    if (!ready(target))
+        return 0;
+    if (k == L"type")
+    {
+        for (auto c : v)
+        {
+            INPUT pair[] = {key(0, c), key(0, c, true)};
+            if (generation != epoch || !ready(target) || !sendBatch(pair, 2))
+                return 0;
+            Sleep(2);
+        }
+    }
+    else if (k == L"key")
+    {
+        vector<WORD> mods;
+        WORD b;
+        chord(v, mods, b);
+        vector<INPUT> events;
+        for (auto m : mods)
+            events.push_back(key(m));
+        events.push_back(key(b));
+        events.push_back(key(b, 0, true));
+        for (auto m = mods.rbegin(); m != mods.rend(); ++m)
+            events.push_back(key(*m, 0, true));
+        return sendBatch(events.data(), (UINT)events.size());
+    }
+    else
+    {
+        if (!SetCursorPos(x, y))
+            return 0;
+        if (k == L"move")
+            return 1;
+        Sleep(60);
+        POINT p{};
+        if (generation != epoch || !ready(target) || !GetCursorPos(&p) || p.x != x || p.y != y)
+            return 0;
+        if (k == L"scroll")
+        {
+            INPUT wheel = mouse(MOUSEEVENTF_WHEEL, v == L"up" ? 360 : -360);
+            return sendBatch(&wheel, 1);
+        }
+        bool r = k == L"right";
+        auto down = mouse(r ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN);
+        auto up = mouse(r ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP);
+        INPUT clicks[] = {down, up, down, up};
+        return sendBatch(clicks, k == L"double" ? 4 : 2);
+    }
+    return 1;
+}
+
+// Scan locked 24-bit BGR frames directly. The safety checks sample at the same
+// locations as the original GetPixel loop, including a denser pointer region.
+API int SameFrame(const BYTE *a, int strideA, const BYTE *b, int strideB, int width, int height, int px, int py)
+{
+    auto different = [&](int x, int y) {
+        auto left = a + strideA * y + x * 3;
+        auto right = b + strideB * y + x * 3;
+        return abs(left[0] - right[0]) + abs(left[1] - right[1]) + abs(left[2] - right[2]) > 75;
+    };
+    int changed = 0, budget = int(((width + 11) / 12) * ((height + 11) / 12) * 0.045);
+    for (int y = 0; y < height; y += 12)
+        for (int x = 0; x < width; x += 12)
+            if (different(x, y) && ++changed > budget)
+                return 0;
+    if (px < 0 || py < 0)
+        return 1;
+    changed = 0;
+    for (int y = max(0, py - 22); y < min(height, py + 23); y += 2)
+        for (int x = max(0, px - 22); x < min(width, px + 23); x += 2)
+            if (different(x, y) && ++changed > 22)
+                return 0;
+    return 1;
+}
+// A small luminance grid for comparing progress, never a persisted screenshot.
+API void SampleFrame(const BYTE *pixels, int stride, int width, int height, BYTE *grid)
+{
+    for (int j = 0; j < 96; j++)
+        for (int i = 0; i < 160; i++)
+        {
+            int sum = 0;
+            for (int sy = 0; sy < 4; sy++)
+                for (int sx = 0; sx < 4; sx++)
+                {
+                    int y = (j * 8 + sy * 2 + 1) * height / (96 * 8);
+                    int x = (i * 8 + sx * 2 + 1) * width / (160 * 8);
+                    auto p = pixels + y * stride + x * 3;
+                    sum += p[0] + 2 * p[1] + p[2];
+                }
+            *grid++ = BYTE(sum / 64);
+        }
+}
+// A 160x96 luminance grid taken straight from the screen with GDI. Windows excluded from capture,
+// such as Aster itself and the activity border, do not appear in it.
+API int QuickSample(BYTE *grid)
+{
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    HDC screen = GetDC(nullptr);
+    if (!screen)
+        return 0;
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = 160;
+    info.bmiHeader.biHeight = -96;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 24;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    int ok = 0;
+    if (bitmap && bits)
+    {
+        HGDIOBJ old = SelectObject(mem, bitmap);
+        SetStretchBltMode(mem, HALFTONE);
+        SetBrushOrgEx(mem, 0, 0, nullptr);
+        ok = StretchBlt(mem, 0, 0, 160, 96, screen, 0, 0, w, h, SRCCOPY | CAPTUREBLT) ? 1 : 0;
+        GdiFlush();
+        if (ok)
+            for (int y = 0; y < 96; y++)
+            {
+                auto row = static_cast<BYTE *>(bits) + y * 480;
+                for (int x = 0; x < 160; x++)
+                    *grid++ = BYTE((row[x * 3] + 2 * row[x * 3 + 1] + row[x * 3 + 2]) / 4);
+            }
+        SelectObject(mem, old);
+        DeleteObject(bitmap);
+    }
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return ok;
+}

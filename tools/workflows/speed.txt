@@ -1,0 +1,9 @@
+﻿# Speed and command checks. Nothing is saved, sent or deleted.
+Open Calculator and calculate 17 times 26, then tell me the result.
+How much free space is left on my C drive?
+Which 3 processes use the most memory?
+Create a folder called AsterTest on my desktop.
+Open File Explorer, go to the Documents folder and tell me the names of three folders you can see there.
+@launch https://en.wikipedia.org/wiki/Main_Page
+On this Wikipedia page, search for Leeds and tell me which county the article says Leeds is in.
+> Get-Date -Format yyyy

@@ -1,0 +1,372 @@
+using System;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+
+// Per-step policy. Treat missing context as uncertain, never as authorization.
+sealed class Probe
+{
+    public string name = "", role = "", context = "";
+    public bool password, singleLine;
+}
+static class Guard
+{
+    // Words that commit or destroy something whatever dialog they appear in.
+    static readonly Regex commitment = new Regex(
+        @"\b(delete|trash|remove|erase|discard|don'?t save|do not save|empty|format|permanent|overwrite|replace|reset|" +
+            @"uninstall|disable|revoke|clear history|delete forever|send|submit|share|invite|post|publish|tweet|" +
+            @"reply|forward|upload|pay|checkout|check out|purchase|buy|order|place order|bid|subscribe|unsubscribe|" +
+            @"transfer|donate|book|reserve|trade|cancel subscription|confirm|agree|accept|approve|allow|install|" +
+            @"download|run|execute|deploy|merge|push|create account|sign|log in|grant|password|passcode|security|" +
+            @"unlock|shut down|restart|rename|move to|block|report abuse|call|sign out|log out|end call)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // Generic answers whose effect depends on the question being answered.
+    static readonly Regex generic = new Regex(@"^\s*(ok|okay|yes|continue|proceed|done|apply|save|close|finish|got it)\s*$",
+                                              RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex payments = new Regex(
+        @"(?i)checkout|payment|billing|\bbank|paypal|wallet|crypto|purchase|\bcart\b|invoice|transfer funds");
+    static readonly Regex system = new Regex(
+        @"(?i)terminal|powershell|cmd\.exe|command prompt|administrator:|registry editor|windows security|" +
+        @"user account control|credential|group policy|services$|task scheduler");
+    static readonly Regex searchy = new Regex(
+        @"(?i)\bsearch|address and search|address bar|\burl\b|location bar|\bfind\b|filter|go to|query|jump to|" +
+        @"look up|calculator|expression");
+    public static string Target(Step s)
+    {
+        return Inspect(s, false).name;
+    }
+    public static Probe Inspect(Step s, bool deep = true)
+    {
+        var probe = Read(s, deep);
+        // Browsers and Electron apps build their accessibility labels only once somebody asks. Ask, then wait briefly.
+        // A window that has been asked before gets one short retry, so apps without labels do not slow every step.
+        int tries = 1;
+        lock (asked)
+            if (s.Pointer && probe.name == "" && asked.Add(Desktop.GetForegroundWindow()))
+                tries = 6;
+        for (int i = 0; i < tries && s.Pointer && probe.name == "" && container.IsMatch(probe.role); i++)
+        {
+            System.Threading.Thread.Sleep(tries == 1 ? 60 : 120);
+            probe = Read(s, deep);
+        }
+        return probe;
+    }
+    static readonly System.Collections.Generic.HashSet<IntPtr> asked = new System.Collections.Generic.HashSet<IntPtr>();
+    static readonly Regex container = new Regex("^(|Pane|Document|Window|Group|Custom)$");
+    // Hit testing stops at an unnamed pane on the Windows 11 taskbar and in other XAML hosts, although the real
+    // button is labelled further down. Finds the smallest labelled control under the point.
+    static AutomationElement Deepest(AutomationElement from, Point at)
+    {
+        AutomationElement best = null;
+        bool control = false;
+        double area = double.MaxValue;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var open = new System.Collections.Generic.Stack<AutomationElement>();
+        open.Push(from);
+        while (open.Count > 0 && watch.ElapsedMilliseconds < 200)
+        {
+            var children = open.Pop().FindAll(TreeScope.Children, System.Windows.Automation.Condition.TrueCondition);
+            for (int i = 0; i < children.Count && i < 120; i++)
+            {
+                var c = children[i].Current;
+                var r = c.BoundingRectangle;
+                if (r.IsEmpty || !r.Contains(at) || c.IsOffscreen)
+                    continue;
+                open.Push(children[i]);
+                var role = c.ControlType.ProgrammaticName.Replace("ControlType.", "");
+                // A button wins over the text or icon drawn inside it.
+                bool acts = role != "Text" && role != "Image";
+                if (!container.IsMatch(role) && !string.IsNullOrWhiteSpace(c.Name) &&
+                    ((acts && !control) || (acts == control && r.Width * r.Height <= area)))
+                {
+                    control = acts;
+                    best = children[i];
+                    area = r.Width * r.Height;
+                }
+            }
+        }
+        return best;
+    }
+    [DllImport("user32")]
+    static extern IntPtr WindowFromPoint(System.Drawing.Point p);
+    [DllImport("user32")]
+    static extern IntPtr GetAncestor(IntPtr h, uint kind);
+    [DllImport("user32")]
+    static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    // Click-through overlays (NVIDIA, Discord, Aster's own border) cover the screen for accessibility queries while
+    // clicks go to the window below. This looks at the window that will really receive the click.
+    static AutomationElement UnderPointer(Step s)
+    {
+        var at = new Point(s.x, s.y);
+        var e = AutomationElement.FromPoint(at);
+        var window = WindowFromPoint(new System.Drawing.Point(s.x, s.y));
+        uint pid;
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0)
+            return e;
+        if (e != null && e.Current.ProcessId == (int)pid)
+            return e;
+        var below = AutomationElement.FromHandle(window);
+        var root = GetAncestor(window, 2);
+        return Deepest(below, at) ?? (root != window && root != IntPtr.Zero ? Deepest(AutomationElement.FromHandle(root), at) : null) ?? below;
+    }
+    static Probe Read(Step s, bool deep)
+    {
+        var probe = new Probe();
+        try
+        {
+            var e = s.Pointer ? UnderPointer(s) : AutomationElement.FocusedElement;
+            if (e == null)
+                return probe;
+            var c = e.Current;
+            if (s.Pointer && s.op != "scroll" && string.IsNullOrWhiteSpace(c.Name) && !c.IsPassword &&
+                (c.ControlType == null || container.IsMatch(c.ControlType.ProgrammaticName.Replace("ControlType.", ""))))
+            {
+                var at = new Point(s.x, s.y);
+                var found = Deepest(e, at);
+                if (found == null)
+                {
+                    var parent = TreeWalker.ControlViewWalker.GetParent(e);
+                    if (parent != null && parent != AutomationElement.RootElement)
+                        found = Deepest(parent, at);
+                }
+                if (found != null)
+                {
+                    e = found;
+                    c = e.Current;
+                }
+            }
+            probe.password = c.IsPassword;
+            probe.name = c.IsPassword ? "password" : (c.Name ?? "").Trim();
+            probe.role = c.ControlType != null ? c.ControlType.ProgrammaticName.Replace("ControlType.", "") : "";
+            if (c.ControlType == ControlType.Edit)
+            {
+                object pattern;
+                probe.singleLine = !(e.TryGetCurrentPattern(TextPattern.Pattern, out pattern) &&
+                                     c.ClassName != null && c.ClassName.Contains("RichEdit"));
+                if (probe.name == "" && !string.IsNullOrEmpty(c.HelpText))
+                    probe.name = c.HelpText.Trim();
+            }
+            if (deep && (probe.role == "Button" || probe.role == "Hyperlink") && generic.IsMatch(probe.name))
+                probe.context = DialogText(e);
+        }
+        catch
+        {
+        }
+        return probe;
+    }
+    // Reads the question a small dialog is asking, so "OK" is judged by what it confirms.
+    static string DialogText(AutomationElement e)
+    {
+        var walker = TreeWalker.ControlViewWalker;
+        var node = e;
+        for (int depth = 0; depth < 8 && node != null; depth++)
+        {
+            node = walker.GetParent(node);
+            if (node == null || node == AutomationElement.RootElement)
+                return "";
+            var c = node.Current;
+            if (c.ControlType != ControlType.Window)
+                continue;
+            object pattern;
+            bool modal = node.TryGetCurrentPattern(WindowPattern.Pattern, out pattern) &&
+                         ((WindowPattern)pattern).Current.IsModal;
+            var r = c.BoundingRectangle;
+            if (!modal && c.ClassName != "#32770" && (r.Width * r.Height > 900 * 700 || r.IsEmpty))
+                return "";
+            var parts = new System.Collections.Generic.List<string> { c.Name ?? "" };
+            var texts = node.FindAll(TreeScope.Descendants,
+                                     new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,
+                                                                           ControlType.Text),
+                                                     new PropertyCondition(AutomationElement.ControlTypeProperty,
+                                                                           ControlType.Button)));
+            for (int i = 0; i < texts.Count && i < 30; i++)
+                parts.Add(texts[i].Current.Name ?? "");
+            var text = string.Join(" · ", parts.Where(x => x != "").ToArray());
+            return text.Length > 600 ? text.Substring(0, 600) : text;
+        }
+        return "";
+    }
+    static bool Sensitive(string text)
+    {
+        var digits = Regex.Replace(text ?? "", @"[\s-]", "");
+        foreach (Match m in Regex.Matches(digits, @"\d{13,19}"))
+        {
+            int sum = 0;
+            bool twice = false;
+            for (int i = m.Value.Length - 1; i >= 0; i--)
+            {
+                int d = m.Value[i] - '0';
+                if (twice && (d *= 2) > 9)
+                    d -= 9;
+                sum += d;
+                twice = !twice;
+            }
+            if (sum % 10 == 0)
+                return true;
+        }
+        return Regex.IsMatch(text ?? "", @"\b\d{3}-\d{2}-\d{4}\b|\b(sk|pk|ghp|xox[abp])[-_][A-Za-z0-9_-]{16,}") ||
+               Regex.IsMatch(text ?? "", @"^[A-Za-z0-9+/_=-]{32,}$");
+    }
+    public static bool Ask(Step s, string title, string target, bool planned)
+    {
+        return Ask(s, title, new Probe { name = target ?? "", context = "" }, planned, false);
+    }
+    // Taskbar buttons only bring a window forward, whatever the app is called.
+    static readonly Regex taskbar = new Regex(@"(?i) - \d+ running windows?\s*$");
+    // Words that are also ordinary section names. On a tab, list or tree entry they only navigate.
+    static readonly Regex sections = new Regex(
+        @"(?i)\b(security|order|book|format)\b");
+    public static bool Ask(Step s, string title, Probe probe, bool planned, bool known = true, string goal = "")
+    {
+        string target = probe.name ?? "";
+        // "Don't save" and "without closing" are not permission.
+        string asks = Regex.IsMatch(goal ?? "", @"(?i)\b(don'?t|do not|never|without|not)\b") ? "" : goal ?? "";
+        if (s.op == "open")
+        {
+            var app = Launcher.Find(s.arg);
+            return app == null || app.system;
+        }
+        if (s.op == "scroll" || s.op == "move")
+            return false;
+        if (system.IsMatch(title ?? ""))
+            return true;
+        bool commits = s.op == "type" || s.Pointer || (s.op == "key" && (s.arg == "enter" || s.arg == "space"));
+        if (commits && payments.IsMatch(title ?? ""))
+            return true;
+        // Saving or closing is not a surprise when the user's own instruction says so.
+        if (s.op == "key" && Regex.IsMatch(s.arg, @"^(save|ctrl\+s)$") && Regex.IsMatch(asks, @"(?i)\bsave\b"))
+            return false;
+        if (s.op == "key" && s.arg == "alt+f4" && Regex.IsMatch(asks, @"(?i)\b(close|quit|exit)\b"))
+            return false;
+        if (s.op == "key" && Regex.IsMatch(s.arg, @"^(backspace|undo)$"))
+            return false;
+        if (s.op == "key" && Regex.IsMatch(s.arg, @"^(save|delete|del|shift\+(delete|del)|ctrl\+(s|enter|return|shift\+enter|d)|alt\+f4|win\+r|win\+x)$"))
+            return true;
+        // A real accessibility label decides. The model's wording is used only when the control has no useful label.
+        bool labelled = target.Length >= 3 && !Regex.IsMatch(target, @"^(button|edit|text|pane|group|document|image)$",
+                                                             RegexOptions.IgnoreCase);
+        // "Consequential" always asks. "Uncertain" asks unless Windows names a specific control, judged below.
+        if (planned && s.risk != "routine" && !(s.risk == "uncertain" && known && labelled && s.op != "type"))
+            return true;
+        if (s.op == "type" && (probe.password || Sensitive(s.arg)))
+            return true;
+        if (s.op == "key" &&
+            Regex.IsMatch(s.arg, @"^(tab|shift tab|shift\+tab|find|address bar|new tab|up|down|left|right|home|end|escape|esc|" +
+                                 @"win|windows|ctrl\+shift\+esc|alt\+tab|alt\+shift\+tab|win\+[desiv]|ctrl\+[ltfwnaz]|ctrl\+tab|" +
+                                 @"ctrl\+shift\+tab|f[1-9]|f1[0-2]|page ?up|page ?down|pgup|pgdn|alt\+left|alt\+right|" +
+                                 @"ctrl\+(plus|minus|0)|win\+(up|down|left|right))$"))
+            return false;
+        if (generic.IsMatch(labelled || target != "" ? target : s.target ?? ""))
+        {
+            if (commitment.IsMatch(probe.context) || commitment.IsMatch((s.target ?? "") + " " + (s.reason ?? "")))
+                return true;
+            // Dismissing a window or tip accepts nothing. Apps ask themselves about unsaved work.
+            if (known && Regex.IsMatch(target, @"(?i)^\s*(close|got it)\s*$"))
+                return false;
+            // Without a readable question, a bare "OK" stays a decision for the user.
+            if (!known || probe.context == "")
+                return true;
+            return false;
+        }
+        if (s.Pointer && known && taskbar.IsMatch(target))
+            return false;
+        string judged = known && s.Pointer && Regex.IsMatch(probe.role ?? "", "^(TabItem|ListItem|TreeItem)$")
+                            ? sections.Replace(target, "")
+                            : target;
+        if (commitment.IsMatch(judged) ||
+            (!labelled && commitment.IsMatch((s.target ?? "") + " " + (s.reason ?? ""))))
+            return true;
+        if (s.op == "type")
+            return (string.IsNullOrWhiteSpace(target) && string.IsNullOrWhiteSpace(s.target)) ||
+                   Regex.IsMatch(title ?? "", @"(?i)console|powershell|terminal|command prompt");
+        if (s.op == "key" && (s.arg == "enter" || s.arg == "space"))
+        {
+            if (!planned || (target == "" && !searchy.IsMatch(s.target ?? "")) || Regex.IsMatch(target, @"(?i)message|chat|comment|reply|compose") ||
+                Regex.IsMatch(title ?? "", @"(?i)mail|chat|message|discord|slack|teams|whatsapp|telegram"))
+                return true;
+            // Enter in a single-line form field usually submits the form.
+            if (known && probe.role == "Edit" && probe.singleLine && !searchy.IsMatch(target))
+                return true;
+        }
+        // A missing label alone is not a danger sign: many apps have none. Commitment words in the model's own
+        // description, generic answers and payment pages were checked above.
+        if (s.Pointer && !planned && string.IsNullOrWhiteSpace(target))
+            return true;
+        return planned && string.IsNullOrWhiteSpace(s.target) && string.IsNullOrWhiteSpace(target);
+    }
+}
+
+sealed class Halo
+{
+    [DllImport("user32")]
+    static extern int GetWindowLong(IntPtr w, int index);
+    [DllImport("user32")]
+    static extern int SetWindowLong(IntPtr w, int index, int value);
+    [DllImport("user32")]
+    static extern bool SetWindowDisplayAffinity(IntPtr w, uint affinity);
+    Window rim;
+    public bool Visible
+    {
+        get {
+            return rim != null && rim.IsVisible && rim.ActualWidth >= SystemParameters.PrimaryScreenWidth - 1 &&
+                   rim.ActualHeight >= SystemParameters.PrimaryScreenHeight - 1;
+        }
+    }
+    public void Set(bool enabled)
+    {
+        if (!enabled)
+        {
+            if (rim != null)
+                rim.Hide();
+            return;
+        }
+        if (rim == null)
+        {
+            var layer = new Grid { IsHitTestVisible = false };
+            for (int i = 5; i > 0; i--)
+            {
+                layer.Children.Add(new Border { BorderThickness = new Thickness(i * 2),
+                                                CornerRadius = new CornerRadius(12),
+                                                BorderBrush = new LinearGradientBrush(Color.FromRgb(165, 99, 255),
+                                                                                      Color.FromRgb(207, 142, 255), 45),
+                                                Opacity = i == 1 ? 1 : .12 });
+            }
+            layer.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.72, 1, TimeSpan.FromSeconds(1.25)) {
+                AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever
+            });
+            rim = new Window { WindowStyle = WindowStyle.None,
+                               ResizeMode = ResizeMode.NoResize,
+                               AllowsTransparency = true,
+                               Background = Brushes.Transparent,
+                               Left = 0,
+                               Top = 0,
+                               Width = SystemParameters.PrimaryScreenWidth,
+                               Height = SystemParameters.PrimaryScreenHeight,
+                               Topmost = true,
+                               ShowInTaskbar = false,
+                               ShowActivated = false,
+                               Focusable = false,
+                               IsHitTestVisible = false,
+                               Content = layer };
+            rim.SourceInitialized += (o, e) =>
+            {
+                var h = new WindowInteropHelper(rim).Handle;
+                SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x80 | 0x08000000);
+                SetWindowDisplayAffinity(h, 0x11);
+            };
+        }
+        if (!rim.IsVisible)
+            rim.Show();
+    }
+    public void Close()
+    {
+        if (rim != null)
+            rim.Close();
+    }
+}

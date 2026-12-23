@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><style>/*APP_CSS*/</style></head>
+<body>
+<header>
+  <div class="brand"><svg width="26" height="26" viewBox="0 0 32 32" id="logo" aria-hidden="true"></svg>Aster</div>
+  <span class="barline"></span>
+  <button id="engine" data-cmd="settings" title="Model settings"><i class="dot"></i><span id="modelName">On device</span><i data-icon="down"></i></button>
+  <div class="space"></div>
+  <button class="tool" data-cmd="compact" data-icon="compact" title="Compact window" aria-label="Compact window"></button>
+  <button class="tool" id="pin" data-cmd="pin" data-icon="pin" title="Always on top" aria-label="Always on top"></button>
+  <span class="barline"></span>
+  <button class="win" data-cmd="min" data-icon="min" aria-label="Minimize"></button>
+  <button class="win" data-cmd="max" data-icon="max" aria-label="Maximize"></button>
+  <button class="win close" data-cmd="close" data-icon="x" aria-label="Close"></button>
+</header>
+<div id="workspace">
+<nav>
+ <button data-cmd="new" class="nav" title="New task  ·  Ctrl+N" aria-label="New task" data-icon="new"></button>
+ <button data-cmd="history" class="nav" title="Session history  ·  Ctrl+H" aria-label="Session history" data-icon="history"></button>
+ <button data-cmd="library" class="nav" title="Saved commands" aria-label="Saved commands" data-icon="star"></button>
+ <div class="space"></div>
+ <button data-cmd="shortcuts" class="nav" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" data-icon="keys"></button>
+ <button data-cmd="settings" class="nav" title="Settings  ·  Ctrl+," aria-label="Settings" data-icon="settings"></button>
+</nav>
+<main>
+ <section id="home">
+  <div class="hero"><canvas id="wave" aria-hidden="true"></canvas></div>
+  <h1 id="greeting">How can I help?</h1>
+  <div class="sub" id="prompt">Type a task below</div>
+ </section>
+ <section id="conversation" hidden>
+  <div class="taskHead"><div><div class="kicker" id="activity">Current task</div><h2 id="taskTitle"></h2></div>
+    <button id="bookmark" class="tool" data-cmd="bookmark" data-icon="star" title="Save command" aria-label="Save command"></button>
+    <button class="tool" data-cmd="reuse" data-icon="edit" title="Edit command" aria-label="Edit command"></button>
+  </div>
+  <div id="hearing" hidden><div class="bigMeter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><p>Listening</p><span class="hint">Say your command. Aster stops listening when you pause.</span></div>
+  <div id="plan" class="plan" hidden></div>
+  <div class="timeline" id="timeline"><div id="entries"></div></div>
+ </section>
+ <section id="composeArea">
+  <div id="active" hidden>
+    <div class="live" id="live"></div><div id="meter" class="meter" hidden aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><div class="space"><div id="state" role="status"></div><div id="thought"></div><div id="stats"></div></div>
+    <button data-cmd="pause" class="tool" id="pause" title="Pause task" aria-label="Pause task" data-icon="pause"></button>
+    <button data-cmd="stop" class="stop"><i data-icon="stop"></i>Stop<kbd>F8</kbd></button>
+  </div>
+  <div class="compose">
+   <textarea id="input" aria-label="Task" placeholder="Ask Aster to do something…" maxlength="3000" rows="1" spellcheck="false"></textarea>
+   <div class="tools">
+    <button class="mode" data-cmd="options" id="mode" aria-haspopup="true"><i data-icon="monitor"></i><span id="modeLabel">Computer control</span><i data-icon="down"></i></button>
+    <div class="space"></div>
+    <button class="tool" data-cmd="bookmarkDraft" data-icon="star" id="starDraft" title="Save this command" aria-label="Save this command" hidden></button>
+    <button id="listen" data-cmd="listen" class="mic" title="Speak  ·  F9" aria-label="Speak" data-icon="mic"></button>
+    <button id="run" data-cmd="run" class="send" title="Run task  ·  Enter" aria-label="Run task" data-icon="send"></button>
+   </div>
+  </div>
+  <div id="examples">
+    <button data-cmd="screen"><i data-icon="scan"></i>Summarize screen</button>
+    <button data-cmd="app"><i data-icon="grid"></i>Open an app</button>
+    <button data-cmd="help"><i data-icon="spark"></i>More ideas</button>
+  </div>
+ </section>
+ <footer><button id="wake" data-cmd="wake" role="switch"><i class="switch"></i><span id="ear">Wake word</span></button>
+ <button id="jarvis" data-cmd="jarvis" role="switch" title="Answer to “Jarvis” and speak like him"><i class="switch"></i><span>Jarvis</span></button>
+ <div class="space"></div><button id="speaking" data-cmd="speechStop" hidden><i data-icon="stop"></i>Stop speech</button>
+ <span class="hot"><kbd>F9</kbd> Speak</span><span class="hot"><kbd>F8</kbd> Stop</span></footer>
+</main></div>
+<div class="veil" id="veil" hidden><section id="dialog" role="dialog" aria-modal="true" aria-labelledby="heading">
+<div class="heading"><h2 id="heading"></h2><div class="space"></div><button class="tool" data-icon="x" data-cmd="dismiss" title="Close" aria-label="Close dialog"></button></div>
+<div id="panel"></div><div id="dialogFoot"></div></section></div>
+<div id="popup" hidden></div><div id="notice" role="alert" hidden></div>
+<script>/*APP_JS*/</script></body></html>
