@@ -4,9 +4,9 @@
 
 ### Say it. Your PC does it.
 
-[![Trailer: Aster draws a house, changes a star from red to blue, marks a button, pauses when you take the mouse, and asks before it buys a lamp](docs/media/trailer.webp)](https://github.com/xilostef/aster/blob/main/docs/media/trailer.mp4)
+[![Trailer: Aster draws a house, changes a star from red to blue, marks a button, pauses when you take the mouse, and asks before it buys a lamp](docs/media/trailer.webp)](https://cdn.jsdelivr.net/gh/xilostef/aster@main/docs/media/trailer.mp4)
 
-**[▶ Watch with sound](https://github.com/xilostef/aster/blob/main/docs/media/trailer.mp4)** &nbsp; · &nbsp; **[⬇ Download for Windows](https://github.com/xilostef/aster/releases/latest)** &nbsp; · &nbsp; **[Guide](https://github.com/xilostef/aster/blob/main/docs/guide.md)**
+**[▶ Watch with sound](https://cdn.jsdelivr.net/gh/xilostef/aster@main/docs/media/trailer.mp4)** &nbsp; · &nbsp; **[⬇ Download for Windows](https://github.com/xilostef/aster/releases/latest)** &nbsp; · &nbsp; **[Guide](https://github.com/xilostef/aster/blob/main/docs/guide.md)**
 
 <sub>Real recordings of Aster 2.0, shortened. A computer voice spoke the commands, the pointer is drawn larger, and the lamp shop is a test page. The narrator is Aster's own voice.</sub>
 
@@ -25,7 +25,7 @@ Aster is an assistant that sees your screen and uses your mouse and keyboard, in
 
 ## Say one of these first
 
-1. **"Hey Aster, open Paint and draw a house."** Then, while it draws: "now add a sun."
+1. **"Hey Aster, open Paint and draw a house."** Then: "now add a sun."
 2. **"Open Calculator and multiply 17 by 26."**
 3. **"Set a timer for ten minutes."** This one works at once, on any graphics card.
 
