@@ -21,9 +21,155 @@ API void Halt()
 {
     stopped = true;
 }
+// Every input that Aster sends carries this mark. Input without it comes from the user, or from a program that acts for the
+// user, such as remote control.
+static const ULONG_PTR ours = 0x41535452;
+// 0 off, 1 only Esc twice, 2 everything. And what was noticed: 1 mouse moved, 2 clicked or scrolled, 3 typed, 4 Esc twice.
+static atomic<int> following{0}, taken{0};
 static bool cancelled()
 {
-    return stopped || (GetAsyncKeyState(VK_F8) & 0x8000);
+    return stopped || taken || (GetAsyncKeyState(VK_F8) & 0x8000);
+}
+static SRWLOCK trailGate = SRWLOCK_INIT;
+static struct
+{
+    bool known, held, escaped;
+    int x, y, dx, dy;
+    DWORD at, escape, calm;
+} trail;
+// Starts, changes or ends the watching. Movement is ignored for "grace" ms, because a hand is often still on the mouse
+// after a click on Send or Approve. Esc twice survives a change from 2 to 1, so that the first Esc can pause the task.
+API void Follow(int mode, int grace)
+{
+    AcquireSRWLockExclusive(&trailGate);
+    trail.known = false;
+    trail.dx = trail.dy = 0;
+    trail.calm = GetTickCount() + grace;
+    if (!mode || !following)
+        trail.escaped = trail.held = false;
+    if (!mode || !following || taken != 4)
+        taken = 0;
+    following = mode;
+    ReleaseSRWLockExclusive(&trailGate);
+}
+API int Taken()
+{
+    return taken;
+}
+// Decides about one input. Kinds: 0 movement, 1 button or wheel, 2 key pressed, 3 key released. Nothing is stored except
+// the last pointer position and the time of the last Esc.
+API int Notice(int kind, int code, int x, int y, unsigned time, int own)
+{
+    AcquireSRWLockExclusive(&trailGate);
+    int seen = 0;
+    if (kind == 0)
+    {
+        if (trail.known && !own && int(time - trail.calm) >= 0)
+        {
+            // A bump or a drifting mouse moves a few pixels now and then. A hand moves on.
+            if (time - trail.at > 400)
+                trail.dx = trail.dy = 0;
+            trail.dx += x - trail.x;
+            trail.dy += y - trail.y;
+            trail.at = time;
+            if (trail.dx * trail.dx + trail.dy * trail.dy > 12 * 12)
+                seen = 1;
+        }
+        trail.known = true;
+        trail.x = x;
+        trail.y = y;
+    }
+    else if (!own && kind == 1)
+        seen = 2;
+    else if (!own && kind == 3 && code == VK_ESCAPE)
+        trail.held = false;
+    else if (!own && kind == 2 && code == VK_ESCAPE)
+    {
+        // A key that is held down repeats. That is one press.
+        if (!trail.held)
+        {
+            seen = trail.escaped && time - trail.escape <= 600 ? 4 : 3;
+            trail.escaped = true;
+            trail.escape = time;
+        }
+        trail.held = true;
+    }
+    else if (!own && kind == 2)
+    {
+        trail.escaped = false;
+        // Aster's own keys, Print Screen, and browser, volume and media keys take nothing over.
+        if (code != VK_F8 && code != VK_F9 && code != VK_SNAPSHOT && !(code >= VK_BROWSER_BACK && code <= VK_LAUNCH_APP2))
+            seen = 3;
+    }
+    if (following && (seen == 4 || (seen && following == 2 && !taken)))
+        taken = seen;
+    ReleaseSRWLockExclusive(&trailGate);
+    return taken;
+}
+static LRESULT CALLBACK onMouse(int code, WPARAM w, LPARAM l)
+{
+    if (code == HC_ACTION)
+    {
+        auto e = (const MSLLHOOKSTRUCT *)l;
+        bool own = e->dwExtraInfo == ours;
+        if (w == WM_MOUSEMOVE)
+            Notice(0, 0, e->pt.x, e->pt.y, e->time, own);
+        else if (w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN || w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL)
+            Notice(1, 0, 0, 0, e->time, own);
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+static LRESULT CALLBACK onKey(int code, WPARAM w, LPARAM l)
+{
+    if (code == HC_ACTION)
+    {
+        auto e = (const KBDLLHOOKSTRUCT *)l;
+        Notice(w == WM_KEYDOWN || w == WM_SYSKEYDOWN ? 2 : 3, e->vkCode, 0, 0, e->time, e->dwExtraInfo == ours);
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+static HANDLE listener, listening;
+static DWORD listenerId;
+static atomic<bool> hooked{false};
+// Windows waits for this thread on every movement of the mouse, so it does nothing else.
+static DWORD WINAPI watchInput(void *)
+{
+    MSG m;
+    PeekMessageW(&m, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&watchInput, &self);
+    HHOOK a = SetWindowsHookExW(WH_MOUSE_LL, onMouse, self, 0), b = SetWindowsHookExW(WH_KEYBOARD_LL, onKey, self, 0);
+    hooked = a && b;
+    SetEvent(listening);
+    while (GetMessageW(&m, nullptr, 0, 0) > 0)
+        ;
+    if (a)
+        UnhookWindowsHookEx(a);
+    if (b)
+        UnhookWindowsHookEx(b);
+    hooked = false;
+    return 0;
+}
+// Called by one thread only.
+API int Listen(int on)
+{
+    if (on && !listener)
+    {
+        if (!listening)
+            listening = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        listener = CreateThread(nullptr, 0, watchInput, nullptr, 0, &listenerId);
+        if (listener)
+            WaitForSingleObject(listening, 1000);
+    }
+    else if (!on && listener)
+    {
+        PostThreadMessageW(listenerId, WM_QUIT, 0, 0);
+        WaitForSingleObject(listener, 1000);
+        CloseHandle(listener);
+        listener = nullptr;
+    }
+    return hooked;
 }
 static wstring normalize(wstring v)
 {
@@ -190,6 +336,7 @@ static INPUT key(WORD vk, WORD ch = 0, bool release = false)
     i.ki.wVk = vk;
     i.ki.wScan = ch;
     i.ki.dwFlags = (ch ? KEYEVENTF_UNICODE : 0) | (release ? KEYEVENTF_KEYUP : 0);
+    i.ki.dwExtraInfo = ours;
     return i;
 }
 static INPUT mouse(DWORD flags, int delta = 0)
@@ -198,6 +345,7 @@ static INPUT mouse(DWORD flags, int delta = 0)
     i.type = INPUT_MOUSE;
     i.mi.dwFlags = flags;
     i.mi.mouseData = delta;
+    i.mi.dwExtraInfo = ours;
     return i;
 }
 static bool sendBatch(INPUT *events, UINT n)
@@ -313,6 +461,15 @@ static int paste(const wstring &text, HWND target, unsigned epoch)
     DestroyWindow(owner);
     return result;
 }
+// Moves the pointer with Aster's mark.
+static bool glide(int x, int y)
+{
+    INPUT i = mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    i.mi.dx = (int)((x * 65536LL + 32768) / w);
+    i.mi.dy = (int)((y * 65536LL + 32768) / h);
+    return SendInput(1, &i, sizeof i) == 1;
+}
 static bool isTerminal(HWND h)
 {
     wchar_t name[80] = {};
@@ -394,12 +551,15 @@ API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target
     }
     else
     {
-        if (!SetCursorPos(x, y))
+        if (!glide(x, y))
             return 0;
         if (k == L"move")
             return 1;
         Sleep(60);
         POINT p{};
+        // Windows may round the position by a pixel.
+        if (GetCursorPos(&p) && (p.x != x || p.y != y) && abs(p.x - x) <= 2 && abs(p.y - y) <= 2)
+            SetCursorPos(x, y);
         if (generation != epoch || !ready(target) || !GetCursorPos(&p) || p.x != x || p.y != y)
             return 0;
         if (k == L"scroll")
@@ -416,14 +576,6 @@ API int Perform(const wchar_t *op, const wchar_t *arg, int x, int y, HWND target
     return 1;
 }
 
-static bool glide(int x, int y)
-{
-    INPUT i = mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
-    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
-    i.mi.dx = (int)((x * 65536LL + 32768) / w);
-    i.mi.dy = (int)((y * 65536LL + 32768) / h);
-    return SendInput(1, &i, sizeof i) == 1;
-}
 // Presses the left button at the first point, follows the path and releases at the last one. The button is always
 // released, also when F8, a focus change or the user's own mouse movement ends the stroke early.
 API int Stroke(const int *xy, int count, int hold, HWND target)

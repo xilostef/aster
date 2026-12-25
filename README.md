@@ -2,7 +2,7 @@
 
 **Tell your PC what to do, and watch it do it.**
 
-Say "Hey Aster, open Paint and draw a house." It opens Paint and draws it. The AI runs on your own graphics card: no subscription, no account, and your screen stays on your PC. Press F8 to stop it at any time. Try it on one boring task today.
+Say "Hey Aster, open Paint and draw a house." It opens Paint and draws it. The AI runs on your own graphics card: no subscription, no account, and your screen stays on your PC. Move the mouse and it pauses; press F8 and it stops. Try it on one boring task today.
 
 ![Aster draws a house with a roof, two windows and a door in Paint](docs/media/house.gif)
 
@@ -16,12 +16,15 @@ Free. Install it, press **Set up Aster**, and it gets everything it needs.
 
 1. **"Open Paint and draw a house."** Then: "now add a sun next to it."
 2. **"Open Calculator and multiply 17 by 26."**
-3. **"How much space is left on C?"**
+3. **"Where is the eraser?"** Aster marks it on the screen, and you click.
 
 Type it, press F9 and speak, or say "Hey Aster" first. Prefer a butler? Turn on **Jarvis** and say "Wake up, daddy's home."
 
 ## Why you might like it
 
+- **It listens while it works.** Say "no, the blue one" in the middle of a task and it changes course. After a command you don't need to say its name again.
+- **It answers where you are.** A slim bar shows what it hears, does and answers, over the program you use.
+- **It can teach instead of do.** With **Show me** it marks where to click, one step after the other.
 - **It uses the apps you already have.** It looks at the screen, then clicks, types, drags and draws. No plugins.
 - **It is private by design.** The AI, speech recognition and voice run on your PC. It does not keep the screenshots and speech it works from.
 - **It asks first.** Sending, deleting, paying and similar steps wait for your OK, and so do changes in Windows Settings that you did not ask for.
@@ -34,11 +37,12 @@ Type it, press F9 and speak, or say "Hey Aster" first. Prefer a butler? Turn on 
 | | |
 | --- | --- |
 | Windows | 11, 64-bit. Windows 10 is not tested |
-| Graphics card | **NVIDIA with 24 GB of memory**, such as an RTX 3090 or 4090. Tested on a 4090 |
-| Free disk space | about 25 GB |
-| Download | about 20 GB, once |
+| Graphics card | **NVIDIA with 24 GB of memory**, such as an RTX 3090 or 4090. Tested on a 4090. 8, 12 and 16 GB are **experimental** |
+| Memory (RAM) | 24 GB, or 32 GB with a smaller card |
+| Free disk space | about 35 GB |
+| Download | about 32 GB, once |
 
-A smaller card cannot run screen tasks. Smaller models were tested, and [they were not good enough](https://github.com/xilostef/aster/blob/main/docs/model-test.md): one changed the desktop background without being asked. Aster tells you before it downloads anything. The instant skills work on any card.
+On a 4090 a step takes about 2 seconds. A card with 8 to 16 GB keeps part of the model in normal RAM and needs at least 2 to 4 seconds just to think about each step. That was [measured by limiting a 4090](https://github.com/xilostef/aster/blob/main/docs/model-test.md), not on real smaller cards. Aster checks your PC and tells you before it downloads anything. The instant skills work on any card.
 
 ## Good to know before you start
 

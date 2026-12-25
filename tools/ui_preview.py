@@ -25,8 +25,8 @@ const demoSettings = { prefs: { strict: false, jarvis: false, dock: true, talk: 
   memories: ['my project folder is D:\\Work', 'I write my English essays in Word'],
   saved: ['Open Calculator and calculate 17 times 26.', 'Summarize the visible page in three bullets.'],
   voices: ['en-GB · Northern English male  /  Piper', 'en-US · Microsoft David'], mics: ['Windows default', 'Microphone (Chat-Audeze Maxwell)', 'CABLE Output (VB-Audio Virtual)'],
-  endpoint: 'http://127.0.0.1:18647/v1/chat/completions', model: 'Qwen3.5-27B', hasKey: false, local: true, mode: 'Qwen3.5 27B', managed: true,
-  localUrl: 'http://127.0.0.1:18647/v1/chat/completions', localId: 'Qwen3.5-27B', startup: false, modernVoice: true, whisper: true,
+  endpoint: 'http://127.0.0.1:18647/v1/chat/completions', model: 'Qwen4-35B-A3B', hasKey: false, local: true, mode: 'Qwen4 35B', managed: true,
+  localUrl: 'http://127.0.0.1:18647/v1/chat/completions', localId: 'Qwen4-35B-A3B', startup: false, modernVoice: true, whisper: true,
   engine: 'Hey Jarvis (openWakeWord) · Whisper large-v3-turbo', version: '1.2 · 2026.12.23', number: '1.2' };
 const demoUpdate = { state: 'available', version: '1.3', current: '1.2', percent: 0, text: '', notes: 'New in 1.3\n• First new thing\n• Second new thing' };
 window.addEventListener('load', () => {
@@ -57,10 +57,10 @@ window.scene = scene => {
   if (scene === 'memory') { document.querySelector('[data-cmd=settings]').click(); setTimeout(() => drawSettings(4), 200); }
   if (scene === 'settings') { document.querySelector('[data-cmd=settings]').click(); }
   if (scene.startsWith('setup')) {
-    const base = { state: 'choose', model: 'Qwen3.5 27B', folder: 'C:\\Users\\you\\AppData\\Local\\Aster Models', need: 19.98e9, free: 412e9, total: 19.98e9, done: 0, part: '', speed: 0, left: -1, error: '', checking: false, card: 'NVIDIA GeForce RTX 4090, 24 GB', cardProblem: '', folderProblem: '' };
+    const base = { state: 'choose', model: 'Qwen4 35B', folder: 'C:\\Users\\you\\AppData\\Local\\Aster Models', need: 31.9e9, free: 412e9, total: 31.9e9, done: 0, part: '', speed: 0, left: -1, error: '', checking: false, card: 'NVIDIA GeForce RTX 4090, 24 GB', cardProblem: '', folderProblem: '' };
     fire('settings', { ...demoSettings, local: false, mode: 'Windows', managed: false, prefs: { ...demoSettings.prefs, vision: false } });
     fire('setup', { ...base, ...({ 'setup-loading': { state: 'loading', done: 7.42e9, need: 12.5e9, part: 'AI model', speed: 38e6, left: 331 }, 'setup-error': { state: 'error', done: 7.42e9, need: 12.5e9, error: 'The disk is full. This drive needs 14 GB more free space. Choose another folder or make room.', folderProblem: 'This drive needs 14 GB more free space.' },
-      'setup-nocard': { card: 'NVIDIA GeForce RTX 3060, 12 GB', cardProblem: 'Screen tasks need an NVIDIA card with 24 GB of memory. This one has 12 GB.' }, 'setup-paused': { state: 'paused', done: 7.42e9, need: 12.5e9 }, 'setup-checking': { state: 'checking', done: 19.98e9 }, 'setup-ready': { state: 'ready', done: 19.98e9, need: 0 } }[scene] || {}) });
+      'setup-nocard': { card: 'NVIDIA GeForce GTX 1650, 4 GB', cardProblem: 'Screen tasks need an NVIDIA card with at least 8 GB of memory. This one has 4 GB.' }, 'setup-paused': { state: 'paused', done: 7.42e9, need: 12.5e9 }, 'setup-checking': { state: 'checking', done: 19.98e9 }, 'setup-ready': { state: 'ready', done: 19.98e9, need: 0 } }[scene] || {}) });
   }
   if (scene === 'compact' || scene === 'narrow') fire('compact', scene === 'compact');
   if (scene === 'error') { fire('error', 'Vision server unreachable. Connection refused.'); }

@@ -4,7 +4,7 @@ const host = window.chrome.webview;
 const send = (action, data = {}) => host.postMessage({action, ...data});
 const paths = {
     pin : 'M14 3l7 7-3 1-4 4-1 5-9-9 5-1 4-4zM9 15l-6 6',
-    compact : 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM12 11h6v6h-6z',
+    bar : 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM8 15.5h8',
     min : 'M5 12h14',
     max : 'M5 5h14v14H5z',
     x : 'M5 5l14 14M19 5 5 19',
@@ -19,6 +19,7 @@ const paths = {
     mic : 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3',
     monitor : 'M5 4h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 17v3m-4 0h8',
     send : 'M21.4 3.4 15 20.1q-.5 1.2-1.2.1l-3.2-6.7-6.9-3.2q-1.2-.6.1-1.2L20.4 2.6q1.5-.6 1 .8Z M10.6 13.5l6.2-6.2',
+    cursor : 'M5 3l14.5 8-6.3 1.9L10 19.2Z',
     scan :
         'M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4m4-6h10M7 12h10M7 15h6',
     grid : 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -91,10 +92,10 @@ for (let i = 0; i < 10; i++)
     p.setAttribute('fill', 'hsl(' + (248 + i * 4) + ' 95% ' + (74 + i * 1.45) + '%)');
     $('logo').append(p)
 }
-let settings, draft, current, running = false, paused = false, modal = '', reviewId, saved = [], tasks = [], timer,
-                              returnFocus, lastState = 'Ready', compact = false;
+let settings, draft, current, running = false, paused = false, why = '', modal = '', reviewId, saved = [], tasks = [], timer,
+                              returnFocus, lastState = 'Ready';
 let setup = {state : 'hidden'};
-let screenOnly = false, speech = false, plan = null, thought = '', listening = false, warmed = 0, usageTimer, update = null;
+let screenOnly = false, showMe = false, speech = false, ear = 'Wake word', heard = '', plan = null, thought = '', listening = false, warmed = 0, usageTimer, update = null;
 const input = $('input'), panel = $('panel'), popup = $('popup'), foot = $('dialogFoot');
 function toast(text, kind = 'info', stay = false)
 {
@@ -115,7 +116,7 @@ function sync()
     $('active').hidden = !active;
     document.body.classList.toggle('running', !!running);
     $('pause').hidden = !running || lastState.startsWith('Listening');
-    $('listen').hidden = running;
+    $('listen').hidden = running && !paused;
     $('run').disabled = !input.value.trim();
     $('examples').hidden = !!current || running;
     // A task that needs the model leads to setup, which then shows the answer.
@@ -128,7 +129,7 @@ function sync()
         $('examples').hidden = true;
         drawSetup()
     }
-    $('state').textContent = paused    ? 'Paused'
+    $('state').textContent = paused && !listening ? (why ? 'Paused. ' + why : 'Paused')
                              : running ? lastState
                              : speech  ? 'Speaking'
                                        : current?.answer || current?.outcome || 'Ready';
@@ -138,10 +139,13 @@ function sync()
     $('starDraft').hidden = !input.value.trim();
     $('starDraft').classList.toggle('on', saved.includes(input.value.trim()));
     $('modeLabel').textContent = screenOnly               ? 'View only'
+                                 : showMe                 ? 'Show me'
                                  : settings?.prefs.strict ? 'Review each step'
                                                           : 'Computer control';
-    $('input').placeholder = running      ? 'Redirect this task…'
+    $('input').placeholder = paused       ? 'Type “go on”, or something new…'
+                             : running    ? 'Redirect this task…'
                              : screenOnly ? 'Ask about your screen…'
+                             : showMe     ? 'What should Aster show you?'
                                           : 'Ask Aster to do something…';
     $('pause').title = paused ? 'Resume task' : 'Pause task';
     $('pause').setAttribute('aria-label', $('pause').title);
@@ -170,8 +174,6 @@ function sync()
                                       ? 'Screen tasks are off · local commands still work'
                                   : settings.prefs.wake ? 'Say ' + phrase + ' or type a task below'
                                                         : 'Press F9 to speak or type a task below';
-        if (compact && !running && !speech && !current)
-            $('state').textContent = settings.prefs.wake ? 'Say ' + phrase + ' or type a task' : 'Ready for a task';
     }
     drawVersion();
     document.querySelectorAll('nav .nav').forEach(b => b.classList.toggle('on', !!modal && b.dataset.cmd === modal));
@@ -200,14 +202,17 @@ function drawSetup()
     // Missing disk space does not lock the button: a click checks again.
     const blocked = !!(d.cardProblem || d.checking);
     $('setupTitle').textContent = ready      ? 'Aster is ready'
-                                  : loading  ? 'Setting up Aster'
+                                  : loading  ? (d.outdated ? 'Getting the new AI model' : 'Setting up Aster')
                                   : checking ? 'Starting the AI model'
                                   : started  ? (state === 'error' ? 'Setup stopped' : 'Setup is paused')
+                                  : d.outdated ? 'A better AI model is available'
                                              : 'Welcome to Aster';
-    $('setupText').textContent = ready      ? 'It runs on this PC. Try a first task and watch it work. F8 stops it at any time.'
-                                 : loading  ? 'You can close this window. The download goes on in the tray.'
+    $('setupText').textContent = ready && d.old ? 'The old AI model is no longer needed. Deleting it for good frees ' + size(d.old) + '.'
+                                 : ready    ? 'It runs on this PC. Try a first task and watch it work. F8 stops it at any time.'
+                                 : loading  ? (d.outdated ? 'You can go on using Aster with the current model. ' : '') + 'You can close this window. The download goes on in the tray.'
                                  : checking ? 'This takes up to a minute.'
-                                 : started  ? 'Everything downloaded so far is kept.'
+                                 : started  ? 'Everything downloaded so far is kept.' + (d.outdated ? ' The current model keeps working.' : '')
+                                 : d.outdated ? 'It is faster and finds more on your screen. The current one keeps working until the new one has started.'
                                             : 'One download, and Aster can see your screen and work for you.';
     if (current && !ready)
         $('setupText').textContent = current.answer || $('setupText').textContent;
@@ -224,7 +229,10 @@ function drawSetup()
     if (!facts.hidden)
     {
         fact('Graphics card', d.checking ? 'Checking…' : d.card || 'Not found');
+        fact('Memory (RAM)', d.ram);
         fact('AI model', d.model);
+        if (d.pace)
+            fact('Speed', d.pace);
         fact('Download', d.need ? size(d.need) + (d.done ? ' left' : '') : 'Nothing left to download');
         const change = button('Change', () => send('setupFolder'));
         change.setAttribute('aria-label', 'Change the folder');
@@ -249,13 +257,15 @@ function drawSetup()
         b.disabled = !ready && blocked;
         actions.push(b)
     };
-    if (ready)
+    if (ready && d.old)
+        main('Delete the old model', 'setupDelete'), actions.push(button('Keep it', () => send('setupKeep')));
+    else if (ready)
         main('Draw a house in Paint', 'setupFirst'), actions.push(button('Not now', () => send('setupClose')));
     else if (loading)
         actions.push(button('Pause', () => send('setupPause')));
     else if (!checking)
     {
-        main(started ? 'Continue' : 'Set up Aster', 'setupStart');
+        main(started ? 'Continue' : d.outdated ? 'Get the new model' : 'Set up Aster', 'setupStart');
         if (d.cardProblem)
             actions.push(button('Check again', () => send('setupCard')));
         if (!started)
@@ -365,24 +375,6 @@ function start(text, viewOnly = screenOnly)
     input.value = '';
     sizeInput()
 }
-// Compact mode: what Aster actually did, newest at the bottom.
-function mini()
-{
-    const box = $('mini');
-    const shown = (current?.events || []).filter(e => e.label !== 'Output');
-    box.replaceChildren();
-    if (!shown.length)
-        return box.append(node('p', '', 'Executed steps appear here'));
-    for (const e of shown.slice(-40))
-    {
-        const good = [ 'Executed', 'Ran', 'Opened', 'Model ready', 'Memory' ].includes(e.label);
-        const line = node('div', e.label === 'Aster' ? 'said' : good ? '' : 'warn');
-        line.title = e.label + ': ' + e.msg;
-        line.append(node('span', 'stamp', e.time), node('span', 'what', (good && e.label !== 'Ran' || e.label === 'Aster' ? '' : e.label + ' · ') + e.msg));
-        box.append(line)
-    }
-    box.scrollTop = box.scrollHeight
-}
 function entry({label, msg, time})
 {
     const answer = label === 'Aster',
@@ -417,7 +409,6 @@ function showTask(task)
     thought = '';
     const entries = $('entries');
     entries.replaceChildren();
-    mini();
     sync();
     if (!task)
         return;
@@ -643,6 +634,8 @@ function drawSettings(page)
         if (settings.modernVoice)
             segmented('Wake sensitivity', 'Higher hears you from further away but may wake by mistake.', 'sensitivity',
                       [ [ 'low', 'Low' ], [ 'normal', 'Normal' ], [ 'high', 'High' ] ]);
+        if (settings.modernVoice)
+            toggle('Keep listening after a command', 'Add something or change your mind without the wake word. Ends after 45 quiet seconds or “that’s all”.', 'follow');
         toggle('Speak replies', 'Read answers aloud.', 'talk');
         select('Reply voice', 'voice', settings.voices);
         const preview = button('Preview voice', () => send('preview', {text : draft.voice}), 'secondary', 'play');
@@ -678,14 +671,13 @@ function drawSettings(page)
         toggle('Run commands',
                'Let Aster use PowerShell. Commands that only read information run directly. Anything else shows you the command first.',
                'commands');
-        toggle('Dock while working', 'Move to a compact panel while controlling the screen, then restore the window.',
-               'dock');
-        toggle('Stay small after a task', 'Keep the compact panel, so the result stays visible. The expand button brings the window back.', 'stay');
+        toggle('Use the bar while working', 'A slim bar at the bottom of the screen shows what Aster does and its answers, so you do not need this window.', 'dock');
+        toggle('Stay on the bar after a task', 'The answer stays there and nothing covers the result. The arrow on the bar brings the window back.', 'stay');
         toggle('Always on top', 'Keep the main window above other apps.', 'pin');
         toggle('Keep running in the tray', 'Closing the window keeps Aster listening in the notification area.', 'tray');
         toggle('Start with Windows', 'Open quietly in the tray when you sign in.', 'startup');
         toggle('Reduce motion', 'Use a still waveform and fewer transitions.', 'reduce');
-        panel.append(row('Keyboard shortcuts', 'Stop anytime with F8. Switch to compact view with Ctrl+Shift+Space.',
+        panel.append(row('Keyboard shortcuts', 'Stop anytime with F8 or by pressing Esc twice. Switch to the bar with Ctrl+Shift+Space.',
                          glyph('keys')));
         panel.append(node(
             'p', 'hint',
@@ -697,6 +689,11 @@ function drawSettings(page)
                'vision');
         if (!settings.local)
             panel.append(row('Built-in model', settings.localLabel + ' · not installed yet', button('Set up', () => {
+                                 dismiss();
+                                 send('setupOpen')
+                             })));
+        if (settings.local && settings.outdated)
+            panel.append(row('Better model', 'Faster and finds more on your screen', button('Get it', () => {
                                  dismiss();
                                  send('setupOpen')
                              })));
@@ -712,7 +709,7 @@ function drawSettings(page)
         field('Chat completions endpoint', 'url');
         field('Model ID', 'model');
         field('API key · session only', 'key', true);
-        segmented('Unload when idle', 'Frees about 18 GB of video memory. The next task reloads it in a few seconds.',
+        segmented('Unload when idle', 'Frees up to 19 GB of video memory. The next task reloads it in a few seconds.',
                   'idle', [ [ 2, '2 min' ], [ 5, '5 min' ], [ 15, '15 min' ], [ 60, '1 hour' ] ]);
         panel.append(node(
             'p', 'hint',
@@ -863,7 +860,7 @@ function review(d)
 }
 function command(c)
 {
-    if (modal && [ 'compact', 'pin', 'settings' ].includes(c))
+    if (modal && [ 'bar', 'pin', 'settings' ].includes(c))
         return;
     if (running && [ 'history', 'library', 'app', 'help', 'new', 'settings', 'shortcuts' ].includes(c))
         return toast('Stop the current task first with F8.');
@@ -886,13 +883,12 @@ function command(c)
     case 'options':
         menu($('mode'),
              [
-                 [ false, settings.prefs.strict ? 'Review each step' : 'Computer control', 'monitor' ],
-                 [ true, 'View only', 'scan' ]
+                 [ 0, settings.prefs.strict ? 'Review each step' : 'Computer control', 'monitor' ],
+                 [ 2, 'Show me', 'cursor' ],
+                 [ 1, 'View only', 'scan' ]
              ],
-             screenOnly, v => {
-                 screenOnly = v;
-                 send('viewMode', {id : v ? 1 : 0});
-                 sync()
+             screenOnly ? 1 : showMe ? 2 : 0, v => {
+                 send('viewMode', {id : v})
              });
         break;
     case 'bookmark':
@@ -919,9 +915,9 @@ function command(c)
         break;
     case 'shortcuts':
         showDialog(c, 'Keyboard shortcuts');
-        for (let [a, b] of [[ 'Speak', 'F9' ], [ 'Stop task or speech', 'F8' ], [ 'Run task', 'Enter' ],
+        for (let [a, b] of [[ 'Speak', 'F9' ], [ 'Stop task or speech', 'F8' ], [ 'Stop task', 'Esc Esc' ], [ 'Run task', 'Enter' ],
                             [ 'New line', 'Shift + Enter' ], [ 'New task', 'Ctrl + N' ], [ 'History', 'Ctrl + H' ],
-                            [ 'Settings', 'Ctrl + ,' ], [ 'Compact view', 'Ctrl + Shift + Space' ]])
+                            [ 'Settings', 'Ctrl + ,' ], [ 'Switch to the bar', 'Ctrl + Shift + Space' ]])
             panel.append(row(a, '', node('kbd', '', b)));
         break;
     case 'app':
@@ -984,7 +980,7 @@ document.addEventListener('keydown', e => {
         const k = e.key.toLowerCase(), a = k === 'n'                 ? 'new'
                                            : k === 'h'               ? 'history'
                                            : k === ','               ? 'settings'
-                                           : e.shiftKey && k === ' ' ? 'compact'
+                                           : e.shiftKey && k === ' ' ? 'bar'
                                                                      : '';
         if (a)
         {
@@ -993,12 +989,13 @@ document.addEventListener('keydown', e => {
         }
     }
 });
-host.addEventListener('message', ({data : {type, data : d}}) => {
+// "at" is the real time of events that happened before this page was open.
+host.addEventListener('message', ({data : {type, data : d, at = Date.now()}}) => {
     switch (type)
     {
     case 'settings': {
         // Setup finished while Settings is open: keep the edits, but do not switch the new model off again on saving.
-        const installed = draft && settings && !settings.local && d.local;
+        const installed = draft && settings && ((!settings.local && d.local) || (settings.outdated && !d.outdated));
         settings = d;
         saved = d.saved || [];
         if (installed)
@@ -1041,16 +1038,21 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
             drawMemories();
         break;
     case 'ear':
-        $('ear').textContent = d.startsWith('Say') ? 'Wake word on' : d;
+        ear = d.startsWith('Say') ? 'Wake word on' : d;
+        if (d !== 'Listening…' && !d.startsWith('Still'))
+            heard = '';
+        if (!heard)
+            $('ear').textContent = ear;
         speech = d === 'Speaking';
         break;
     case 'begin':
         closeDialog();
         running = true;
         paused = false;
+        why = '';
         lastState = 'Starting';
         $('stats').textContent = '';
-        showTask({goal : d || 'Voice command', started : Date.now(), events : []});
+        showTask({goal : d || 'Voice command', started : at, events : []});
         plan = null;
         thought = '';
         break;
@@ -1063,7 +1065,8 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
         paused = d.paused;
         break;
     case 'paused':
-        paused = d;
+        paused = d.on;
+        why = d.why;
         break;
     case 'progress':
         if (current)
@@ -1087,7 +1090,7 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
         }
         if (d.label === 'Plan')
             break;
-        d.time = new Date().toLocaleTimeString([], {hour : '2-digit', minute : '2-digit'});
+        d.time = new Date(at).toLocaleTimeString([], {hour : '2-digit', minute : '2-digit'});
         if (d.label === 'Aster')
         {
             current.answer = d.msg;
@@ -1098,7 +1101,6 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
             current.events.shift();
         let near = $('timeline').scrollHeight - $('timeline').scrollTop - $('timeline').clientHeight < 65;
         entry(d);
-        mini();
         if (near)
             $('timeline').scrollTop = $('timeline').scrollHeight;
         break
@@ -1109,7 +1111,7 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
         if (current)
         {
             current.outcome = d;
-            current.ended = Date.now();
+            current.ended = at;
             tasks.unshift(current);
             tasks = tasks.slice(0, 30);
             showTask(current)
@@ -1118,9 +1120,10 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
             closeDialog();
         $('stats').textContent = '';
         break;
-    case 'compact':
-        compact = d;
-        document.body.classList.toggle('compact', compact);
+    case 'mode':
+        // Also changed by the switch in the bar.
+        screenOnly = d === 1;
+        showMe = d === 2;
         break;
     case 'review':
         review(d);
@@ -1149,6 +1152,16 @@ host.addEventListener('message', ({data : {type, data : d}}) => {
         break;
     case 'listening':
         listening = d;
+        break;
+    case 'open':
+        document.body.classList.toggle('open', !!d);
+        $('listen').title = d ? 'Stop listening' : 'Speak  ·  F9';
+        $('listen').setAttribute('aria-label', d ? 'Stop listening' : 'Speak');
+        break;
+    case 'hearing':
+        // The words so far, where the page says what the microphone does.
+        heard = d;
+        $('ear').textContent = d ? '“' + d + '”' : ear;
         break;
     case 'level': {
         const v = Math.max(0, Math.min(1, d));
@@ -1200,7 +1213,7 @@ const wave = $('wave'), g = wave.getContext('2d');
 let frameTime = -1, still = false;
 function ribbon(ms)
 {
-    if (document.hidden || $('home').hidden || modal || compact)
+    if (document.hidden || $('home').hidden || modal)
     {
         still = false;
         return

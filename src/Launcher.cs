@@ -266,6 +266,8 @@ static class Launcher
         else
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         var watch = Stopwatch.StartNew();
+        // Windows Settings has one window only. If it is open already, the new page appears there and no window follows.
+        bool reuses = existing.Key != IntPtr.Zero && app.target.StartsWith("ms-");
         KeyValuePair<IntPtr, string> any = default(KeyValuePair<IntPtr, string>);
         while (watch.ElapsedMilliseconds < (app.fresh ? 5000 : 9000))
         {
@@ -277,6 +279,8 @@ static class Launcher
                 Front(named.Key);
                 return named.Value;
             }
+            if (reuses && watch.ElapsedMilliseconds > (Desktop.GetForegroundWindow() == existing.Key ? 400 : 1500))
+                break;
             if (any.Key == IntPtr.Zero && fresh.Count > 0)
                 any = fresh[0];
             if (any.Key != IntPtr.Zero && watch.ElapsedMilliseconds > 2500)

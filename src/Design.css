@@ -28,7 +28,7 @@ h1,h2,h3,p{margin:0}h1,h2{font-family:'Segoe UI Variable Display','Segoe UI',san
 textarea{display:block;width:100%;border:0;background:transparent;resize:none;padding:19px 22px 0;line-height:24px;font-size:16px;min-height:57px;max-height:138px;caret-color:#cfbcff}
 textarea::placeholder{color:#9998a5}.tools{padding:8px 12px 12px 15px;gap:7px}
 .mode{font-size:13px;padding:7px 10px;color:#d3d1df;border:1px solid #ffffff15;border-radius:12px;background:#ffffff04}.mode>i:first-child{color:#bba3ff}.mode:hover{background:#ffffff0c}
-.mic,.send{width:39px;height:39px;border-radius:50%;flex-shrink:0}.mic{color:#dedce8}.mic svg{width:21px;height:21px}
+.mic,.send{width:39px;height:39px;border-radius:50%;flex-shrink:0}.mic{color:#dedce8}.mic svg{width:21px;height:21px}body.open .mic{color:#d9c8ff;background:#a68aff2e;box-shadow:0 0 0 2px #a68aff70}
 .send{color:#211a34;background:#c9b9ff;box-shadow:inset 0 1px 0 #ffffff50}.send:hover{background:#e0d6ff;color:#241843}.send:disabled{opacity:.66}.send svg{width:23px;height:23px}
 #examples{display:flex;align-items:center;justify-content:center;gap:10px;margin:20px 0 0}
 #examples button{border:1px solid #ffffff19;padding:9px 14px;border-radius:30px;color:#c6c5d0;font-size:13px;font-weight:450;white-space:nowrap}
@@ -79,13 +79,8 @@ h2{font-size:23px;letter-spacing:-.6px;font-weight:600;line-height:1.28}
 }
 @media(max-width:540px){#examples button:nth-child(3){display:none}.mode{font-size:12px;padding:6px}.mode>i:first-child{display:none}#composeArea,#conversation{width:calc(100% - 26px)}.stop kbd,#starDraft{display:none}.tools{padding-left:9px}#active{gap:6px}#taskTitle{font-size:18px}.heading,#panel{padding:14px}.sub{font-size:12px}#examples button{font-size:11px;gap:5px;padding:7px}.hero{height:150px}h1{font-size:28px}.mic,.send{width:34px;height:34px}.win{width:34px}}
 @media(max-height:630px){.hero{height:110px}#home:not([hidden])~#composeArea{padding-bottom:0;margin-top:20px}#conversation{padding-top:12px}.taskHead{padding-bottom:8px}#composeArea{margin:12px 0 6px}footer{height:38px}}
-.compact nav,.compact #home,.compact #examples,.compact footer,.compact #conversation,.compact #engine,.compact #starDraft,.compact #pin{display:none!important}
-.compact #composeArea{margin:auto!important;width:calc(100% - 24px);padding:0!important}
-.compact .compose textarea{min-height:38px;max-height:48px;padding-top:10px}.compact .tools{padding:5px 8px 8px}.compact #active{display:flex;padding:0 4px 10px}.compact #active[hidden] .live,.compact #active[hidden] button{display:none}.compact #state{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .reduce *{transition:none!important;animation:none!important}
 
-.compact #active[hidden]{display:flex!important;padding:0 6px 12px;color:#cebfed}
-.compact #active[hidden] #state{font-size:13px;font-weight:500}
 #run{background:linear-gradient(135deg,#e4ddff,#ad8efa);box-shadow:0 1px 0 #fff5 inset,0 1px 6px #0002}
 #run svg{width:21px;height:21px;margin:1px 1px 0 0}#run:disabled{opacity:.76}
 #run:enabled:hover{transform:translateY(-1px);box-shadow:0 2px 16px #b29aff40}
@@ -147,7 +142,6 @@ nav .nav:hover{color:#ecebf3}
 
 .reduce .event,.reduce #dialog,.reduce .veil,.reduce #notice,.reduce #conversation,.reduce #home{animation:none!important}
 @media (prefers-reduced-motion: reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
-.compact #plan{display:none!important}.compact #thought{font-size:12px}
 
 .reviewHead{display:flex;flex-direction:column;align-items:start;gap:10px;margin-bottom:14px}.reviewHead h3{font-size:19px;letter-spacing:-.3px;font-weight:600}
 .chip{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;padding:4px 9px 4px 7px;border-radius:20px;letter-spacing:.2px}
@@ -161,11 +155,9 @@ nav .nav:hover{color:#ecebf3}
 .code{font:12.5px/1.5 'Cascadia Mono',Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .content.code{max-height:320px;overflow:auto;padding:10px 12px;margin-top:6px;border:1px solid var(--line);border-radius:10px;background:#131317;user-select:text}
 .facts dd.code{max-height:220px;overflow:auto;color:#e7ddff}
-#mini{display:none}.compact #mini{display:block;height:92px;margin-top:8px;padding:7px 10px;overflow-y:auto;background:#ffffff06;border:1px solid var(--line);border-radius:10px;font-size:12px;line-height:19px;color:#c9c7d3;user-select:text}
-#mini div{display:flex;gap:8px}#mini .what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#mini .stamp{flex:none;color:#85838f}#mini .warn .what{color:#e5c07b}#mini p{margin:0;color:#85838f}
 .credit{margin:14px 0 0;font-size:13px;font-weight:600;color:#cebfed;user-select:text}
 #version{color:#85838f;font-size:12px;padding:4px 6px;border-radius:8px;white-space:nowrap}#version:hover{color:#e9e7f2}#version.ready{color:#17131f;background:#cdbbfb;font-weight:600;padding:5px 11px}
-.notes{white-space:pre-wrap;line-height:1.55;margin-top:12px;max-height:300px;overflow-y:auto}#mini .said .what{white-space:normal;color:#e9e7f2}
+.notes{white-space:pre-wrap;line-height:1.55;margin-top:12px;max-height:300px;overflow-y:auto}
 /* Setup */
 #setup{width:min(620px,calc(100% - 38px));margin:auto auto 0;padding-top:14px;min-height:0;overflow:auto;animation:fade .25s ease-out}
 #setup h1{font-size:clamp(24px,3.6vw,34px);letter-spacing:-1px}#setup .sub{margin-top:6px}
@@ -176,5 +168,4 @@ nav .nav:hover{color:#ecebf3}
 #setupTrouble{padding:12px 14px;font-size:13px;line-height:1.5;color:#ffcf96;background:#f4af5714;user-select:text}
 #setup .actions{margin:14px 0 0}#setup .hint{font-size:12px}
 #setup:not([hidden])~#composeArea{margin:18px 0 auto}
-.compact #setup{display:none!important}
 .reduce #setup{animation:none}

@@ -11,6 +11,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using NAudio.Wave;
 
+// What the user said: the sound, and the words when they were written down already.
+sealed class Said
+{
+    public byte[] pcm;
+    public string text;
+    // From the last word to the end of listening, in milliseconds.
+    public int waited;
+    public Sense sense = Sense.Unsure;
+}
 // Microphone → ear.py (openWakeWord + Silero VAD) → whisper-server. Audio stays in memory.
 sealed class Ear : IDisposable
 {
@@ -95,10 +104,19 @@ sealed class Ear : IDisposable
     sealed class Capture
     {
         public readonly List<byte[]> frames = new List<byte[]>();
-        public readonly TaskCompletionSource<byte[]> done =
-            new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<Said> done =
+            new TaskCompletionSource<Said>(TaskCreationOptions.RunContinuationsAsynchronously);
         public int first = -1, last = -1, count, skip, voiced;
-        public int waitFrames, maxFrames, silenceFrames;
+        public int waitFrames, maxFrames;
+        // Writes the words down, and judges whether more will follow. Null when Whisper is not used.
+        public Func<byte[], Task<string>> write;
+        public Func<string, Task<Sense>> judge;
+        public Action<string> words;
+        // Up to which frame the words were written down and judged, and with what result.
+        public bool busy;
+        public int written = -1, asked = -1, judged = -1;
+        public string text;
+        public Sense sense = Sense.Unsure;
     }
 
     // Tests only: milliseconds between 80 ms frames. Phrase checks need a pace close to real speech.
@@ -165,6 +183,17 @@ sealed class Ear : IDisposable
     void Feed()
     {
         var buffer = new byte[FrameBytes];
+        // At 80 ms per frame the sound runs as fast as a microphone delivers it.
+        var clock = Stopwatch.StartNew();
+        long due = 0;
+        Action rest = () =>
+        {
+            due += Pace;
+            if (Pace < 80)
+                Thread.Sleep(Pace);
+            else if (due > clock.ElapsedMilliseconds)
+                Thread.Sleep((int)(due - clock.ElapsedMilliseconds));
+        };
         try
         {
             int n;
@@ -174,13 +203,13 @@ sealed class Ear : IDisposable
                 while (!disposed && Unscored > 8)
                     Thread.Sleep(4);
                 Push(buffer, n);
-                Thread.Sleep(Pace);
+                rest();
             }
             var quiet = new byte[FrameBytes];
             for (int i = 0; i < 40 && !disposed; i++)
             {
                 Push(quiet, quiet.Length);
-                Thread.Sleep(Pace);
+                rest();
             }
         }
         catch (Exception e)
@@ -259,6 +288,81 @@ sealed class Ear : IDisposable
         if (!disposed)
             Fail("Wake word engine closed.");
     }
+    static byte[] Cut(Capture c, int to)
+    {
+        int from = Math.Max(0, c.first - 4);
+        to = Math.Min(c.frames.Count, to);
+        var pcm = new byte[(to - from) * FrameBytes];
+        for (int i = from; i < to; i++)
+            Buffer.BlockCopy(c.frames[i], 0, pcm, (i - from) * FrameBytes, FrameBytes);
+        return pcm;
+    }
+    // Writes down what was said so far: at every pause, to see whether the sentence is finished, and about every 0.7
+    // seconds in between, to show it and to prepare.
+    async void Follow(Capture c, int quiet)
+    {
+        byte[] pcm;
+        int upTo;
+        bool pause;
+        lock (c)
+        {
+            if (c.write == null || c.busy || c.first < 0 || c.voiced < 3)
+                return;
+            pause = quiet >= 2 && c.asked != c.last;
+            if (!pause && !(quiet == 0 && c.last - Math.Max(c.first, c.written) >= 9))
+                return;
+            c.busy = true;
+            upTo = c.last;
+            c.written = upTo;
+            pcm = Cut(c, upTo + 3);
+        }
+        try
+        {
+            var text = await Task.Run(() => c.write(pcm)).ConfigureAwait(false);
+            if (pause)
+                lock (c)
+                {
+                    c.asked = upTo;
+                    c.text = text;
+                }
+            if (text != "" && c.words != null && !c.done.Task.IsCompleted)
+                c.words(text);
+            if (!pause)
+                return;
+            var sense = text == "" ? Sense.Unsure : await c.judge(text).ConfigureAwait(false);
+            // Something said in the meantime makes this out of date: then "last" has moved on.
+            lock (c)
+            {
+                c.sense = sense;
+                c.judged = upTo;
+            }
+        }
+        catch (Exception e)
+        {
+            // The sentence then ends after the usual silence and is written down once more.
+            Diag.Write("Ear", "Words so far: " + e.GetBaseException().GetType().Name);
+            lock (c)
+                c.write = null;
+        }
+        finally
+        {
+            lock (c)
+                c.busy = false;
+        }
+    }
+    // Starts listening afresh. What was heard so far does not count.
+    public void Drop()
+    {
+        Capture old;
+        lock (gate)
+        {
+            old = capture;
+            capture = null;
+            carry = after = -1;
+        }
+        if (old != null)
+            old.done.TrySetCanceled();
+    }
     Action<double> scored;
     // Tests only: the text of each wake check. The app never logs it.
     public event Action<string> Compared;
@@ -295,16 +399,26 @@ sealed class Ear : IDisposable
         if (c != null)
         {
             Forget();
-            c.frames.Add(frame);
-            c.count++;
-            if (speech >= .5 && c.count > c.skip)
+            bool ended;
+            int quiet;
+            lock (c)
             {
-                if (c.first < 0)
-                    c.first = c.frames.Count - 1;
-                c.last = c.frames.Count - 1;
-                c.voiced++;
+                c.frames.Add(frame);
+                c.count++;
+                if (speech >= .5 && c.count > c.skip)
+                {
+                    if (c.first < 0)
+                        c.first = c.frames.Count - 1;
+                    c.last = c.frames.Count - 1;
+                    c.voiced++;
+                }
+                // An open conversation can be silent for long.
+                else if (c.first < 0 && c.frames.Count > 12)
+                    c.frames.RemoveAt(0);
+                quiet = c.frames.Count - 1 - c.last;
+                ended = c.first >= 0 && quiet >= Ending.Frames(c.judged == c.last ? c.sense : Sense.Unsure);
             }
-            bool ended = c.first >= 0 && c.frames.Count - 1 - c.last >= c.silenceFrames;
+            Follow(c, quiet);
             // A click or the tail of the wake phrase is not a command. Keep waiting for real speech.
             if (ended && c.voiced < 3 && c.count < c.waitFrames)
             {
@@ -312,7 +426,7 @@ sealed class Ear : IDisposable
                 c.voiced = 0;
                 ended = false;
             }
-            if (ended || c.count >= c.maxFrames || (c.first < 0 && c.count >= c.waitFrames))
+            if (ended || (c.first >= 0 && c.frames.Count - c.first >= c.maxFrames) || (c.first < 0 && c.count >= c.waitFrames))
             {
                 lock (gate) capture = null;
                 if (c.first < 0)
@@ -320,11 +434,8 @@ sealed class Ear : IDisposable
                     c.done.TrySetResult(null);
                     return;
                 }
-                int from = Math.Max(0, c.first - 4), to = Math.Min(c.frames.Count, c.last + 4);
-                var pcm = new byte[(to - from) * FrameBytes];
-                for (int i = from; i < to; i++)
-                    Buffer.BlockCopy(c.frames[i], 0, pcm, (i - from) * FrameBytes, FrameBytes);
-                c.done.TrySetResult(pcm);
+                lock (c)
+                    c.done.TrySetResult(new Said { pcm = Cut(c, c.last + 4), text = c.asked == c.last ? c.text : null, waited = quiet * 80, sense = c.judged == c.last ? c.sense : Sense.Unsure });
             }
             return;
         }
@@ -487,11 +598,24 @@ sealed class Ear : IDisposable
     }
     readonly Queue<long[]> late = new Queue<long[]>();
     long endedFrom = -1, endedAt;
-    // Collects one utterance. Speech must start within waitSeconds and ends after a short silence.
-    public Task<byte[]> Listen(CancellationToken ct, double waitSeconds = 6, int skipFrames = 0)
+    static async Task<Sense> Judged(string text)
     {
-        var c = new Capture { waitFrames = (int)(waitSeconds * 12.5), maxFrames = 15 * 1000 / 80,
-                              silenceFrames = 10, skip = skipFrames };
+        text = Phrases.Strip(text);
+        // Only the name so far: the request is still to come.
+        if (text == "")
+            return Sense.Unsure;
+        return Ending.Decide(text, Ending.Judge(text) == Sense.Unfinished ? null : await Planner.Complete(text, CancellationToken.None).ConfigureAwait(false));
+    }
+    // Collects one utterance. Speech must start within waitSeconds. How much silence ends it depends on the words.
+    // "words" gets what was said so far.
+    public Task<Said> Listen(CancellationToken ct, double waitSeconds = 6, int skipFrames = 0, Action<string> words = null, bool write = true)
+    {
+        var c = new Capture { waitFrames = (int)(waitSeconds * 12.5), maxFrames = 15 * 1000 / 80, skip = skipFrames, words = words };
+        if (write && Whisper.Available)
+        {
+            c.write = pcm => Whisper.Transcribe(pcm, CancellationToken.None);
+            c.judge = Judged;
+        }
         lock (gate)
         {
             if (capture != null)
@@ -619,6 +743,32 @@ sealed class Ear : IDisposable
     }
 }
 
+// A microphone for the workflow runner: silence, with the sentences of the task file in it.
+sealed class Stage : MemoryStream
+{
+    readonly Queue<byte> waiting = new Queue<byte>();
+    public void Say(byte[] pcm)
+    {
+        lock (waiting)
+            foreach (var b in pcm)
+                waiting.Enqueue(b);
+    }
+    public bool Silent
+    {
+        get {
+            lock (waiting)
+                return waiting.Count == 0;
+        }
+    }
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        lock (waiting)
+            for (int i = 0; i < count; i++)
+                buffer[offset + i] = waiting.Count > 0 ? waiting.Dequeue() : (byte)0;
+        return count;
+    }
+}
+
 // whisper.cpp server on loopback. Loaded on demand and released after a few idle minutes.
 static class Whisper
 {
@@ -652,6 +802,14 @@ static class Whisper
     {
         get {
             return server != null && !server.HasExited;
+        }
+    }
+    // Its share of the graphics card is taken.
+    public static bool Loaded
+    {
+        get {
+            var l = loading;
+            return Running && l != null && l.Status == TaskStatus.RanToCompletion;
         }
     }
     public static Task Warm()

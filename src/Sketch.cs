@@ -51,6 +51,26 @@ static class Sketch
             throw new FormatException("Nothing to draw");
         return strokes;
     }
+    public static Rectangle Box(List<Point[]> strokes)
+    {
+        var all = strokes.SelectMany(s => s).ToArray();
+        return Rectangle.FromLTRB(all.Min(p => p.X), all.Min(p => p.Y), all.Max(p => p.X), all.Max(p => p.Y));
+    }
+    // Moves a drawing that would leave the sheet back onto it, and makes it smaller if it is too big. The model often
+    // misjudges where a sheet ends.
+    public static List<Point[]> Fit(List<Point[]> strokes, Rectangle sheet)
+    {
+        var box = Box(strokes);
+        if (sheet.Contains(box))
+            return strokes;
+        int gap = Math.Max(4, Math.Min(sheet.Width, sheet.Height) / 30);
+        var free = Rectangle.Inflate(sheet, -gap, -gap);
+        double scale = Math.Min(1, Math.Min((double)free.Width / Math.Max(1, box.Width), (double)free.Height / Math.Max(1, box.Height)));
+        double w = box.Width * scale, h = box.Height * scale;
+        double left = Math.Max(free.Left, Math.Min(free.Right - w, box.Left + (box.Width - w) / 2));
+        double top = Math.Max(free.Top, Math.Min(free.Bottom - h, box.Top + (box.Height - h) / 2));
+        return strokes.Select(s => s.Select(p => new Point((int)Math.Round(left + (p.X - box.Left) * scale), (int)Math.Round(top + (p.Y - box.Top) * scale))).ToArray()).ToList();
+    }
     static List<PointF> Oval(double cx, double cy, double rx, double ry)
     {
         var path = new List<PointF>();

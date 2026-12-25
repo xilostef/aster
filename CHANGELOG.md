@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.0 (2026-12-25)
+
+**New**
+
+- **The bar.** While Aster works, the window makes room for a slim bar that shows what Aster hears, does and answers. You can type into it, drag it, pause, stop, and approve there. Answers and reminders always appear on it when the window is closed, minimized or behind another program. It replaces the compact panel.
+- **Live voice.** After a command you can go on talking without the wake phrase, and change your mind while Aster works: "no, the blue one", "wait", "go on", "stop". Aster notices when your sentence is finished and starts after about 0.4 instead of 0.8 seconds.
+- **Show me.** Aster marks where to click instead of clicking, one step after the other. Ask "where is the eraser?", or switch to it in the middle of a task.
+- **Taking over.** Aster pauses as soon as you use the mouse or keyboard, and goes on when you press Resume. Esc twice stops it.
+- **A new model**, Qwen4-35B-A3B. It finds controls that a program does not name much more often (79 instead of 50 of 100 in the test) and sees a sharper picture. Coming from 1.4 you download about 30 GB once; the old model keeps working until then.
+- **Smaller cards, experimental.** NVIDIA cards with 8, 12 or 16 GB can run screen tasks with part of the model in RAM, more slowly. This was only measured by limiting a 24 GB card.
+
+**Changed**
+
+- Steps are faster: about 2 seconds in the middle on an RTX 4090. Aster thinks as soon as the screen is calm and starts over when the window goes on changing.
+- Aster never switches protection off, not even with an approval.
+- Aster checks that a drawing really appeared.
+- The model gets up to 100 named controls of a window. In Paint, the lower toolbar with the eraser used to be cut off.
+
+**Fixed**
+
+- Aster typed into a search box without clicking into it first, so the text went nowhere.
+- After a start with Windows, reminders, memory and the update check did not load until the window was opened.
+- Closing the window while Settings was open left the wake word and F9 off.
+- While Aster worked, the taskbar could end up behind other windows.
+
 ## 1.4 (2026-12-23)
 
 **New**

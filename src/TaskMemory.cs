@@ -180,6 +180,12 @@ sealed class TaskMemory
             throw new InvalidOperationException(
                 "The screen isn't settling. I stopped before taking another action. Check the target and try again.");
     }
+    // Something the model should know that is neither its success nor its failure.
+    public void Note(string text)
+    {
+        recent.Add(new Event { number = ++total, text = total + ". " + Short(text, 220) });
+        Fold();
+    }
     // A failed or rejected step is reported back to the model, which then chooses another way.
     public void Failure(string reason)
     {
@@ -265,6 +271,22 @@ sealed class TaskMemory
     public void Tried(string action)
     {
         attempts[action] = Tries(action) + 1;
+        tried = action;
+    }
+    string tried;
+    const string Unseen = " → NO VISIBLE CHANGE";
+    // The screen changed after all, only later than expected. Without this the model would avoid an action that worked.
+    public void Late()
+    {
+        var last = recent.Count > 0 ? recent[recent.Count - 1] : null;
+        if (last == null || last.changed || !last.text.EndsWith(Unseen))
+            return;
+        last.changed = true;
+        last.text = last.text.Substring(0, last.text.Length - Unseen.Length);
+        stuck.Remove(last.label);
+        if (tried != null && Tries(tried) > 0)
+            attempts[tried]--;
+        tried = null;
     }
     // Only the newest command output is kept in full. Older ones shrink to one line in the history.
     string output = "", shown = "";
@@ -290,7 +312,8 @@ sealed class TaskMemory
         Actions++;
         var label = Short(action, 70);
         var text = ++total + ". " + Short(action, 240) + " in " + Short(window, 64) +
-                   (changed ? "" : " → NO VISIBLE CHANGE");
+                   (changed ? "" : Unseen);
+        tried = null;
         if (changed)
             stuck.Remove(label);
         else

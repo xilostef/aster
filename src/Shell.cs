@@ -16,12 +16,11 @@ partial class Aster
 {
     WebView2 browser;
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8000000 };
-    bool ready, config, paused, compact, viewMode, metering;
+    bool ready, config, paused, viewMode, showMode, metering;
     string[] voices;
     string endpoint, model, secret;
     string lastEar = "", status = "";
     int approvalId, remounts;
-    Rect normal;
     string crashNote;
     Meter meter;
     string settingsFile = Path.Combine(Local.Root, "preferences.json");
@@ -41,10 +40,14 @@ partial class Aster
         public bool stay { get; set; }
         public bool updates { get; set; }
         public bool memory { get; set; }
+        public bool follow { get; set; }
         public int idle { get; set; }
         public string sensitivity { get; set; }
         public string voice { get; set; }
         public string mic { get; set; }
+        // Where the user put the bar.
+        public double? barX { get; set; }
+        public double? barY { get; set; }
         public Preferences()
         {
             talk = true;
@@ -56,6 +59,7 @@ partial class Aster
             stay = true;
             updates = true;
             memory = true;
+            follow = true;
             idle = 5;
             sensitivity = "normal";
         }
@@ -105,8 +109,18 @@ partial class Aster
     }
     void Emit(string name, object data = null)
     {
-        if (!ready || closing || browser == null || browser.CoreWebView2 == null)
+        if (closing)
             return;
+        if (bar != null)
+        {
+            bar.Take(name, data);
+            NoteBar();
+        }
+        if (!ready || browser == null || browser.CoreWebView2 == null)
+        {
+            Keep(name, data);
+            return;
+        }
         try
         {
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new { type = name, data }));
@@ -129,13 +143,14 @@ partial class Aster
     }
     void SendPreferences()
     {
+        PhraseBar();
         var mics = Microphone.Devices();
         Emit("settings",
              new { prefs, saved, memories = recall.Items, voices, mics, endpoint, model, hasKey = secret != "", local = Local.Installed,
                    mode = planner == null   ? "Windows"
-                          : planner.Managed ? Catalog.Model.Label
+                          : planner.Managed ? Local.Current.Label
                                             : planner.url.Host,
-                   managed = planner != null && planner.Managed, localUrl = Local.Url, localId = Local.Model, localLabel = Catalog.Model.Label,
+                   managed = planner != null && planner.Managed, localUrl = Local.Url, localId = Local.Model, localLabel = Local.Current.Label, outdated = Local.Outdated,
                    startup = Startup.Enabled, modernVoice = Ear.Available, whisper = Whisper.Available,
                    engine = Ear.Status, version = BuildDate(), number = Build.Version });
     }
@@ -149,34 +164,7 @@ partial class Aster
             File.Move(tmp, settingsFile);
         prefs = p;
         Local.IdleMinutes = Math.Max(1, Math.Min(120, p.idle));
-        ui.Topmost = compact || prefs.pin || job != null;
-    }
-    void SizeMode(bool small)
-    {
-        if (compact == small)
-            return;
-        var area = SystemParameters.WorkArea;
-        if (small)
-        {
-            ui.WindowState = WindowState.Normal;
-            normal = new Rect(ui.Left, ui.Top, ui.Width, ui.Height);
-            ui.MinHeight = 340;
-            ui.Height = 372;
-            ui.Width = 430;
-            ui.Left = area.Right - ui.Width - 20;
-            ui.Top = area.Top + 20;
-        }
-        else
-        {
-            ui.MinHeight = 510;
-            ui.Width = normal.Width;
-            ui.Height = normal.Height;
-            ui.Left = normal.Left;
-            ui.Top = normal.Top;
-        }
-        compact = small;
-        ui.Topmost = small || prefs.pin || job != null;
-        Emit("compact", small);
+        ui.Topmost = prefs.pin || job != null;
     }
     async void Preview(string name)
     {
@@ -246,16 +234,16 @@ partial class Aster
                 if (ready)
                     return;
                 ready = true;
-                if (workflow == null)
-                    recall = new Recall(Path.Combine(Local.Root, "memory.json"));
+                Begin();
                 SendPreferences();
-                State("Ready");
+                Replay();
+                if (job == null)
+                    State("Ready");
                 lastEar = "";
                 UpdateEar();
                 if (hotkeyError != null)
                     Emit("error", hotkeyError);
-                LoadReminders();
-                WatchUpdates();
+                EmitUpdate();
                 if (workflow != null)
                     RunWorkflow();
                 else if (planner == null || planner.Managed)
@@ -276,12 +264,7 @@ partial class Aster
                 ui.WindowState = WindowState.Minimized;
                 break;
             case "max":
-                restorePanel = false;
-                if (compact)
-                    Expand();
-                else
-                    ui.WindowState =
-                        ui.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+                ui.WindowState = ui.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
                 break;
             case "close":
                 ui.Close();
@@ -290,12 +273,8 @@ partial class Aster
                 quitting = true;
                 ui.Close();
                 break;
-            case "compact":
-                restorePanel = false;
-                if (compact)
-                    Expand();
-                else
-                    SizeMode(true);
+            case "bar":
+                Small(true);
                 break;
             case "pin":
                 prefs.pin = !prefs.pin;
@@ -322,6 +301,12 @@ partial class Aster
                 var reading = ReadCard();
                 break;
             }
+            case "setupDelete":
+                AnswerOld(true);
+                break;
+            case "setupKeep":
+                AnswerOld(false);
+                break;
             case "setupClose":
                 CloseSetup();
                 break;
@@ -358,8 +343,7 @@ partial class Aster
                     Emit("error", "Finish or stop the current task to change settings.");
                     break;
                 }
-                if (compact)
-                    Expand();
+                Small(false);
                 config = true;
                 UpdateEar();
                 SendPreferences();
@@ -407,6 +391,8 @@ partial class Aster
                 if (c.startup != Startup.Enabled)
                     Startup.Set(c.startup);
                 c.prefs.trayHint = prefs.trayHint;
+                c.prefs.barX = prefs.barX;
+                c.prefs.barY = prefs.barY;
                 StopMeter();
                 bool micChanged = c.prefs.mic != prefs.mic || c.prefs.jarvis != prefs.jarvis;
                 Save(c.prefs);
@@ -471,7 +457,7 @@ partial class Aster
                 break;
             }
             case "viewMode":
-                viewMode = c.id == 1;
+                SetMode(c.id);
                 break;
             case "inspect":
                 if (!config && !string.IsNullOrWhiteSpace(c.text) && c.text.Length <= 3000)
@@ -483,11 +469,21 @@ partial class Aster
                 break;
             case "run":
                 if (!config && !string.IsNullOrWhiteSpace(c.text) && c.text.Length <= 3000)
-                    Start(c.text);
+                {
+                    if (Holding && Butler.Continues(c.text))
+                        GoOn();
+                    else
+                        Start(c.text);
+                }
                 break;
             case "listen":
-                if (!config)
-                    Start(null);
+                // The button closes an open microphone. F9 always starts a new sentence.
+                if (Talking && !capturing)
+                    EndTalk();
+                else if (!config && job != null && !capturing && approval == null)
+                    Interject(false);
+                else if (!config)
+                    Start(null, false, viewMode);
                 break;
             case "stop":
                 Stop();
@@ -495,9 +491,11 @@ partial class Aster
             case "pause":
                 if (job != null && approval == null)
                 {
-                    paused = !paused;
-                    halo.Set(!paused);
-                    Emit("paused", paused);
+                    // Reaching for this button already pauses the task. The click that follows means the same.
+                    if (!paused)
+                        Hold("");
+                    else if ((DateTime.Now - takenAt).TotalMilliseconds > 1500)
+                        GoOn();
                 }
                 break;
             case "allow":
@@ -657,6 +655,10 @@ partial class Aster
             prefs.voice = voices.FirstOrDefault();
         Microphone.Selected = prefs.mic ?? Microphone.Default;
         ui.Topmost = prefs.pin;
+        bar = new Bar();
+        bar.Pressed += Pressed;
+        bar.Settle(prefs.barX, prefs.barY);
+        PhraseBar();
         var external = Environment.GetEnvironmentVariable("ASTER_URL");
         endpoint = external ?? Local.Url;
         model = Environment.GetEnvironmentVariable("ASTER_MODEL") ?? Local.Model;
@@ -712,7 +714,7 @@ partial class Aster
                     return;
                 UpdateEar();
                 var h = Desktop.GetForegroundWindow();
-                if (h != self && h != IntPtr.Zero && job == null)
+                if (!Own(h) && h != IntPtr.Zero && (job == null || paused))
                     last = h;
             };
             timer.Start();
@@ -753,6 +755,10 @@ partial class Aster
             Local.Close();
             Whisper.Close();
             halo.Close();
+            pointers.Close();
+            bar.Close();
+            if (card != null)
+                card.Close();
             UnregisterHotKey(self, 8);
             UnregisterHotKey(self, 9);
             tray.Dispose();
@@ -764,6 +770,11 @@ partial class Aster
         if (!background)
             ui.Show();
         else
+        {
             Diag.Write("Start", "Started in the tray");
+            Begin();
+            if (workflow != null)
+                RunWorkflow();
+        }
     }
 }

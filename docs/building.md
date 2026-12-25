@@ -2,7 +2,7 @@
 
 Close the running copy before rebuilding. Run src\build.cmd with x64 MinGW-w64 g++ supporting C++17 on PATH, .NET Framework 4.8 and Windows 10/11 SDK metadata installed. The build statically links the GCC runtime and embeds the window host, HTML, CSS, and JavaScript into the executable. WebView2 SDK 1.0.4402.50, the x64 loader and NAudio are included beside the executable. Retain the included license files.
 
-Desktop.cpp implements the native command parser, allowlists, cancellation, process launch and SendInput controller. App.cs owns the asynchronous approval and execution loop. Vision.cs handles capture, frame comparison, HTTP transport and action validation. Speech.cs uses System.Speech for recognition and Windows Runtime or SAPI for synthesis. Checks.cs contains the integrated tests.
+Desktop.cpp implements the native command parser, allowlists, cancellation, process launch and SendInput controller. It also marks Aster's own input and notices the user's (Hands.cs is the C# side). Eyes.cs watches the screen for the first calm moment and for changes while the model answers. App.cs owns the asynchronous approval and execution loop. Vision.cs handles capture, frame comparison, HTTP transport and action validation. Speech.cs uses System.Speech for recognition and Windows Runtime or SAPI for synthesis. Checks.cs contains the integrated tests.
 
 From PowerShell in the extracted directory run
 
@@ -19,12 +19,14 @@ Use a normal unlocked desktop. If Windows keeps another window active, click the
 
 `src\Catalog.cs` lists every part that setup downloads: address, size and SHA-256 checksum. `Aster.exe --fetch <folder> <all|shared>` downloads them without the window; `shared` leaves out the AI model. `tools\fresh_setup.ps1` checks that the voice parts work on a PC without Python.
 
-Set `ASTER_PORT` to run a development copy, with its own model server, next to an installed Aster.
+Set `ASTER_PORT` to run a development copy, with its own model server, next to an installed Aster. `ASTER_FREE` (MB) makes that copy act as if only this much card memory were free, so that a smaller card can be tried. `ASTER_WIDTH` sets the picture width for `--answers`.
 
 `Aster.exe --look <file> "<goal>=><right control>"` saves the current screen and its list of controls. `Aster.exe --decide <folder> <rounds>` asks the model for its next step on each saved screen, with and without the list, and clicks nothing. Results are in [model-test.md](model-test.md).
+
+`Aster.exe --answers <folder> <name part>` asks for one step on every saved screen in the folder whose name contains that part (`*` for all) and writes the actions, places and times to `answers.json`. It clicks nothing. A screen's `.json` may also contain `history` (what happened before) and `"plain": true` (leave the list of controls out).
 
 `Aster.exe --ask <folder> <rounds>` puts each line of `questions.txt` in that folder to the model, together with a screen saved there by `--look`, in the normal and the Jarvis manner, and writes `ask.log`. It clicks nothing. Facts in an optional `memories.txt` are used as in the app. Use it after changing what the model is told about Aster.
 
 ## Parts by others
 
-The app uses .NET Framework 4.8, Windows Runtime voices, a C++17 controller, and its own copy of Python 3.13 for the voice. Setup also places Microsoft’s Visual C++ runtime files next to the programs that need them. They come from the [msvc-runtime](https://pypi.org/project/msvc-runtime/) package and stay under Microsoft’s terms. Third-party components have their own terms. Sources include [Qwen GGUF](https://huggingface.co/unsloth/Qwen3.5-27B-GGUF), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), [Piper](https://github.com/OHF-Voice/piper1-gpl) and [Northern English male](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/northern_english_male/medium), trained on [OpenSLR 83](https://www.openslr.org/83/) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The app uses .NET Framework 4.8, Windows Runtime voices, a C++17 controller, and its own copy of Python 3.13 for the voice. Setup also places Microsoft’s Visual C++ runtime files next to the programs that need them. They come from the [msvc-runtime](https://pypi.org/project/msvc-runtime/) package and stay under Microsoft’s terms. Third-party components have their own terms. Sources include [Qwen GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), [Piper](https://github.com/OHF-Voice/piper1-gpl) and [Northern English male](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/northern_english_male/medium), trained on [OpenSLR 83](https://www.openslr.org/83/) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

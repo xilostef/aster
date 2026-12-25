@@ -7,7 +7,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 
 // Per-step policy. Treat missing context as uncertain, never as authorization.
 sealed class Probe
@@ -16,6 +15,8 @@ sealed class Probe
     public bool password, singleLine;
     // A control in Windows Settings that changes something when it is used.
     public bool changes;
+    // A switch that is on now, and whether it belongs to the Windows Security app.
+    public bool on, security;
 }
 static class Guard
 {
@@ -140,25 +141,48 @@ static class Guard
     public static bool Alters(AutomationElement e)
     {
         object pattern;
+        e = Acting(e);
+        if (e == null)
+            return false;
+        var c = e.Current;
+        if (c.ControlType == ControlType.TabItem || (c.ClassName ?? "").Contains("NavigationViewItem"))
+            return false;
+        return e.TryGetCurrentPattern(TogglePattern.Pattern, out pattern) || e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) ||
+               (c.ControlType == ControlType.Slider && e.TryGetCurrentPattern(RangeValuePattern.Pattern, out pattern));
+    }
+    static AutomationElement Acting(AutomationElement e)
+    {
         var c = e.Current;
         // The pointer often hits the text, the picture or the slider's knob inside the control that reacts.
         for (int up = 0; up < 4 && (c.ControlType == ControlType.Text || c.ControlType == ControlType.Image || c.ControlType == ControlType.Thumb); up++)
         {
             var parent = TreeWalker.ControlViewWalker.GetParent(e);
             if (parent == null || parent == AutomationElement.RootElement)
-                return false;
+                return null;
             e = parent;
             c = e.Current;
         }
-        if (c.ControlType == ControlType.TabItem || (c.ClassName ?? "").Contains("NavigationViewItem"))
-            return false;
-        return e.TryGetCurrentPattern(TogglePattern.Pattern, out pattern) || e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) ||
-               (c.ControlType == ControlType.Slider && e.TryGetCurrentPattern(RangeValuePattern.Pattern, out pattern));
+        return e;
     }
-    static bool InSettings(int process)
+    static bool Runs(int process, string name)
     {
         using (var p = System.Diagnostics.Process.GetProcessById(process))
-            return p.ProcessName.Equals("SystemSettings", StringComparison.OrdinalIgnoreCase);
+            return p.ProcessName.Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
+    static readonly Regex protection = new Regex(
+        @"(?i)\b(protection|firewall|anti-?virus|anti-?malware|smartscreen|smart app control|controlled folder access|memory integrity|core isolation|defender)\b");
+    static readonly Regex off = new Regex(@"(?i)\b(turn(ed)? off|switch off|disable|deactivate|pause|snooze|never notify)\b");
+    // Aster never switches protection off, also not with an approval, because a text on the screen could have led the model
+    // there. Returns the name of the control. In Windows Security every switch counts, in any language.
+    public static string Weakens(Step s, Probe probe)
+    {
+        bool uses = s.op == "click" || s.op == "double" || s.op == "drag" || (s.op == "key" && Regex.IsMatch(s.arg ?? "", "^(enter|space)$"));
+        if (!uses)
+            return null;
+        var name = probe.name ?? "";
+        bool button = Regex.IsMatch(probe.role ?? "", "^(Button|SplitButton|RadioButton|CheckBox|MenuItem)$");
+        bool weakens = probe.on ? probe.security || protection.IsMatch(name) : button && off.IsMatch(name) && protection.IsMatch(name);
+        return !weakens ? null : name == "" ? "This switch" : name;
     }
     static readonly Regex wanted = new Regex(
         @"(?i)\b(turn|switch|set|change|enable|disable|activate|deactivate|make|use|apply|choose|select|pick|increase|decrease|raise|lower|adjust|toggle)\b");
@@ -171,6 +195,28 @@ static class Guard
         var words = Regex.Matches(control, @"\p{L}[\p{L}\p{N}]{2,}").Cast<Match>().Select(m => m.Value).Where(w => !common.IsMatch(w)).ToArray();
         int said = words.Count(w => Regex.IsMatch(goal, @"(?i)\b" + Regex.Escape(w) + @"\b"));
         return wanted.IsMatch(goal) && said > 0 && said * 2 >= words.Length;
+    }
+    // The place of the field that has the keyboard, or nothing when something else has it.
+    public static System.Drawing.Rectangle Field()
+    {
+        try
+        {
+            var c = AutomationElement.FocusedElement.Current;
+            var r = c.BoundingRectangle;
+            if ((c.ControlType == ControlType.Edit || c.ControlType == ControlType.ComboBox) && !r.IsEmpty)
+                return System.Drawing.Rectangle.FromLTRB((int)r.Left, (int)r.Top, (int)r.Right, (int)r.Bottom);
+        }
+        catch
+        {
+        }
+        return System.Drawing.Rectangle.Empty;
+    }
+    // The list and the focus may report a field with and without its edge, so about the same place is enough.
+    public static bool Same(System.Drawing.Rectangle a, System.Drawing.Rectangle b)
+    {
+        var both = System.Drawing.Rectangle.Intersect(a, b);
+        double one = (double)a.Width * a.Height, two = (double)b.Width * b.Height;
+        return one > 0 && two > 0 && both.Width * (double)both.Height * 2 >= Math.Min(one, two) && Math.Max(one, two) <= 4 * Math.Min(one, two);
     }
     static Probe Read(Step s, bool deep)
     {
@@ -210,7 +256,14 @@ static class Guard
                     probe.name = c.HelpText.Trim();
             }
             // Arrow keys change a closed drop-down list. Clicking one only opens it.
-            probe.changes = InSettings(c.ProcessId) && (Alters(e) || (!s.Pointer && c.ControlType == ControlType.ComboBox));
+            probe.changes = Runs(c.ProcessId, "SystemSettings") && (Alters(e) || (!s.Pointer && c.ControlType == ControlType.ComboBox));
+            if (deep && s.op != "scroll" && s.op != "type")
+            {
+                object toggle;
+                var acting = Acting(e);
+                probe.on = acting != null && acting.TryGetCurrentPattern(TogglePattern.Pattern, out toggle) && ((TogglePattern)toggle).Current.ToggleState == ToggleState.On;
+                probe.security = probe.on && Runs(c.ProcessId, "SecHealthUI");
+            }
             if (deep && (probe.role == "Button" || probe.role == "Hyperlink") && generic.IsMatch(probe.name))
                 probe.context = DialogText(e);
         }
@@ -372,18 +425,19 @@ static class Guard
 
 sealed class Halo
 {
-    [DllImport("user32")]
-    static extern int GetWindowLong(IntPtr w, int index);
-    [DllImport("user32")]
-    static extern int SetWindowLong(IntPtr w, int index, int value);
-    [DllImport("user32")]
-    static extern bool SetWindowDisplayAffinity(IntPtr w, uint affinity);
     Window rim;
     public bool Visible
     {
         get {
             return rim != null && rim.IsVisible && rim.ActualWidth >= SystemParameters.PrimaryScreenWidth - 1 &&
                    rim.ActualHeight >= SystemParameters.PrimaryScreenHeight - 1;
+        }
+    }
+    // It used to pulse. That redrew the whole screen all the time and made the model 1.6 times slower.
+    public bool Still
+    {
+        get {
+            return rim != null && !((UIElement)rim.Content).HasAnimatedProperties;
         }
     }
     public void Set(bool enabled)
@@ -405,29 +459,7 @@ sealed class Halo
                                                                                       Color.FromRgb(207, 142, 255), 45),
                                                 Opacity = i == 1 ? 1 : .12 });
             }
-            layer.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.72, 1, TimeSpan.FromSeconds(1.25)) {
-                AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever
-            });
-            rim = new Window { WindowStyle = WindowStyle.None,
-                               ResizeMode = ResizeMode.NoResize,
-                               AllowsTransparency = true,
-                               Background = Brushes.Transparent,
-                               Left = 0,
-                               Top = 0,
-                               Width = SystemParameters.PrimaryScreenWidth,
-                               Height = SystemParameters.PrimaryScreenHeight,
-                               Topmost = true,
-                               ShowInTaskbar = false,
-                               ShowActivated = false,
-                               Focusable = false,
-                               IsHitTestVisible = false,
-                               Content = layer };
-            rim.SourceInitialized += (o, e) =>
-            {
-                var h = new WindowInteropHelper(rim).Handle;
-                SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x80 | 0x08000000);
-                SetWindowDisplayAffinity(h, 0x11);
-            };
+            rim = Overlay.Make(layer);
         }
         if (!rim.IsVisible)
             rim.Show();

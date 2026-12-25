@@ -3,7 +3,7 @@
 [assembly: System.Reflection.AssemblyFileVersion(Build.Full)]
 static class Build
 {
-    public const string Version = "1.4";
+    public const string Version = "2.0";
     // Always four parts.
-    public const string Full = "1.4.0.0";
+    public const string Full = "2.0.0.0";
 }

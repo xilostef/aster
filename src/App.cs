@@ -49,7 +49,7 @@ partial class Aster
     {
         if (closing)
             return;
-        bool enabled = prefs.wake && workflow == null;
+        bool enabled = workflow == null ? prefs.wake : stage != null || live;
         // "Hey Aster" has no trained wake model, so it needs Whisper. Windows speech is the fallback.
         bool modern = Ear.Available && (Whisper.Available || prefs.jarvis);
         bool armed = !inSpeech && DateTime.Now >= resume && !capturing && approval == null;
@@ -82,8 +82,9 @@ partial class Aster
         }
         string phrase = Phrases.Shown(prefs.jarvis);
         string earText = capturing                                       ? "Listening…"
-                         : listener != null && armed                     ? "Say " + phrase + " to begin"
                          : inSpeech                                      ? "Speaking"
+                         : Talking                                       ? "Still listening · “that's all” ends it"
+                         : listener != null && armed                     ? "Say " + phrase + " to begin"
                          : enabled && job != null                        ? "Working"
                          : enabled                                       ? "Wake word paused"
                                                                          : "Wake word off   ·   Press F9 to speak";
@@ -96,7 +97,7 @@ partial class Aster
     }
     Ear OpenEar()
     {
-        var ear = new Ear();
+        var ear = stage == null ? new Ear() : new Ear(stage) { Pace = 80 };
         ear.Heard += () => ui.Dispatcher.BeginInvoke(new Action(() =>
                                                                 {
                                                                     if (listener != ear || closing || capturing)
@@ -123,6 +124,8 @@ partial class Aster
     {
         if (home)
             Start("Wake up, daddy's home", true, viewMode);
+        else if (job != null && !capturing)
+            Interject(true);
         else
             Start(null, true, viewMode, true);
     }
@@ -150,7 +153,7 @@ partial class Aster
     int levelTick;
     void Level(double rms)
     {
-        if (!capturing && !metering)
+        if (!capturing && !metering && !Talking)
             return;
         if (++levelTick % 2 != 0 && !capturing)
             return;
@@ -182,11 +185,15 @@ partial class Aster
             return Practice.Look(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--decide")
             return Practice.Decide(args[1], int.Parse(args[2]));
+        if (args.Length == 3 && args[0] == "--answers")
+            return Practice.Answers(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--hear")
+            return Practice.Hear(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--ask")
             return Practice.Ask(args[1], int.Parse(args[2]));
         if (args.Length == 3 && args[0] == "--fetch")
             return Fetch.Run(args[1], args[2]);
-        bool background = args.Contains("--background"), recovered = args.Contains("--recovered");
+        bool background = args.Contains("--background") || Environment.GetEnvironmentVariable("ASTER_HIDDEN") == "1", recovered = args.Contains("--recovered");
         string[] workflow = args.Length == 3 && args[0] == "--workflow" ? new[] { args[1], args[2] } : null;
         try
         {
@@ -290,7 +297,12 @@ partial class Aster
         {
             handled = true;
             if (w.ToInt32() == 8)
+            {
+                ended = true;
                 Stop();
+            }
+            else if (!config && job != null && !capturing && approval == null)
+                Interject(false);
             else if (!config)
                 Start(null, false, viewMode);
         }
@@ -305,21 +317,33 @@ partial class Aster
     {
         if (closing)
             return;
+        if (small)
+        {
+            bar.Show();
+            return;
+        }
         if (ui.WindowState == WindowState.Minimized)
             ui.WindowState = WindowState.Normal;
-        if (!ui.IsVisible)
-            ui.Show();
+        Unhide();
     }
     void Reveal()
     {
         if (closing)
             return;
+        Small(false);
         Show();
         ui.Activate();
         Desktop.SetForegroundWindow(self);
     }
+    // Stops everything, the open conversation too.
     void Stop()
     {
+        EndTalk();
+        Cancel();
+    }
+    void Cancel()
+    {
+        pointers.Clear();
         Desktop.Halt();
         if (!closing)
             halo.Set(false);
@@ -332,12 +356,13 @@ partial class Aster
         if (old != null)
         {
             old.Cancel();
-            Log("Stopped", "Remaining steps cancelled. Previous input may have taken effect.");
+            Log("Stopped", BarState.Halted);
         }
         if (approval != null)
             approval.TrySetCanceled();
         approval = null;
-        paused = false;
+        paused = handed = voicePause = false;
+        EndWatch();
         Emit("dismiss");
         if (closing)
             return;
@@ -352,65 +377,36 @@ partial class Aster
     readonly List<string[]> past = new List<string[]>();
     DateTime pastAt;
     string lastGoal, answered;
-    // The panel stayed small after a task so that the result remains visible.
-    bool kept, acted;
-    void Expand()
-    {
-        bool was = kept;
-        kept = restorePanel = false;
-        SizeMode(false);
-        if (was)
-            ui.WindowState = previousWindowState;
-    }
     string result;
-    bool restorePanel;
-    WindowState previousWindowState;
     void Finish(string outcome)
     {
-        paused = false;
-        if (restorePanel)
-        {
-            restorePanel = false;
-            if (compact && prefs.stay && acted)
-                kept = true;
-            else if (compact)
-            {
-                kept = false;
-                SizeMode(false);
-                ui.WindowState = previousWindowState;
-            }
-        }
-        acted = false;
-        if (captureExcluded)
-        {
-            SetWindowDisplayAffinity(self, 0);
-            captureExcluded = false;
-        }
-        ui.Topmost = prefs.pin || compact;
+        paused = handed = false;
+        EndWatch();
+        // The bar stays with the answer. The window would cover the result or what Aster points at.
+        if (docked && !prefs.stay)
+            Small(false);
+        docked = switched = false;
+        bar.Return();
+        Exclude(false);
+        Forgo();
+        ui.Topmost = prefs.pin;
         Emit("finish", outcome);
         Diag.Write("Task", "Finished: " + outcome);
         if (finished != null)
             finished.TrySetResult(outcome);
         TrayUpdate();
         if (fromTray)
-        {
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-            timer.Tick += (o, e) =>
-            {
-                timer.Stop();
-                if (fromTray && job == null && !config && !inSpeech && approval == null)
-                {
-                    fromTray = false;
-                    ui.Hide();
-                    if (kept)
-                        Expand();
-                }
-            };
-            timer.Start();
-        }
+            LeaveLater();
     }
     void Answer(string text)
     {
+        if (overheard && Regex.IsMatch(text, @"^\W*$"))
+        {
+            answered = null;
+            Log("Ignored", "That did not sound like something for me.");
+            State("Ready");
+            return;
+        }
         if (prefs.jarvis)
             text = Butler.Sir(text);
         answered = text;
@@ -420,11 +416,15 @@ partial class Aster
     }
     async Task Speak(string text)
     {
-        if (prefs.talk && prefs.voice != null && workflow == null)
+        if (prefs.talk && prefs.voice != null && (workflow == null || live && stage == null))
         {
             var sequence = ++speaking;
             inSpeech = true;
+            saying = text;
             UpdateEar();
+            Unhear();
+            if (listener is Ear)
+                Chat(true);
             try
             {
                 await speech.Say(prefs.voice, text);
@@ -439,6 +439,7 @@ partial class Aster
                 {
                     inSpeech = false;
                     resume = DateTime.Now.AddMilliseconds(600);
+                    Unhear();
                 }
             }
         }
@@ -448,8 +449,6 @@ partial class Aster
     {
         ct.ThrowIfCancellationRequested();
         State("Review this step");
-        if (compact)
-            SizeMode(false);
         Show();
         ui.Topmost = true;
         string image = null;
@@ -458,54 +457,168 @@ partial class Aster
             int w = Math.Min(1440, f.image.Width);
             image = Convert.ToBase64String(f.Encode(w, w * f.image.Height / f.image.Width, s));
         }
-        if (workflow != null)
+        if (workflow != null && !(asks && stage != null && !hands))
         {
             Note("APPROVAL REQUESTED, denied by the test runner: " + (action ?? proposal));
             throw new OperationCanceledException("Approval needed");
         }
         var pending = approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Emit("review", new { id = ++approvalId, proposal, detail, image, action, rows, approve, hint, heading });
+        Emit("review", reviewing = new { id = ++approvalId, proposal, detail, image, action, rows, approve, hint, heading });
         if (prefs.jarvis)
         {
             var asked = Speak("I need your approval for this one, sir.");
         }
         tray.Balloon("Aster needs your approval", proposal.Length > 120 ? proposal.Substring(0, 120) : proposal);
+        Hands.Rest();
         await pending.Task;
         ct.ThrowIfCancellationRequested();
         approval = null;
+        Hands.Watch();
         Emit("dismiss");
     }
     // Keeps Aster out of the way of the target without hiding it on every step.
+    // Another program came to the front. Aster itself does not count: the user may be typing into the bar.
+    bool Elsewhere(IntPtr window)
+    {
+        var front = Desktop.GetForegroundWindow();
+        return front != window && front != IntPtr.Zero && !Own(front);
+    }
     async Task Uncover(IntPtr target, CancellationToken ct, Step step = null)
     {
         ct.ThrowIfCancellationRequested();
         bool changed = false;
-        if (Desktop.GetForegroundWindow() == self && target != IntPtr.Zero)
+        if (Own(Desktop.GetForegroundWindow()) && target != IntPtr.Zero)
         {
             Desktop.SetForegroundWindow(target);
             changed = true;
         }
-        if (step != null && compact && Covers(step))
-            Relocate(step);
+        if (small && bar.Visible)
+        {
+            if (!captureExcluded)
+                bar.Hide();
+            else if (step != null && step.Pointer)
+                bar.Avoid(step.Area);
+            changed |= !bar.Visible;
+        }
         if (ui.IsVisible &&
             (!captureExcluded || (step != null && Covers(step)) || Desktop.GetForegroundWindow() == self))
         {
-            ui.Hide();
+            Conceal();
             changed = true;
         }
         if (changed)
-            await Task.Delay(120, ct);
+            left = DateTime.Now;
+        await Vanish(ct);
     }
-    void Relocate(Step step)
+    // The user took the mouse or keyboard, or pressed Pause. "handed" tells the task loop afterwards that the screen and
+    // everything planned before may be out of date.
+    bool handed;
+    DateTime takenAt;
+    DispatcherTimer handover;
+    bool Holding
     {
-        var source = PresentationSource.FromVisual(ui);
-        if (source == null)
+        get {
+            return paused && job != null && approval == null;
+        }
+    }
+    void Hold(string why)
+    {
+        paused = true;
+        voicePause = false;
+        Hands.Rest();
+        halo.Set(false);
+        Emit("paused", new { on = true, why });
+        TrayUpdate();
+    }
+    void GoOn()
+    {
+        if (!Holding)
             return;
-        var p = source.CompositionTarget.TransformFromDevice.Transform(new Point(step.x, step.y));
-        var area = SystemParameters.WorkArea;
-        ui.Left = p.X > area.Left + area.Width / 2 ? area.Left + 20 : area.Right - ui.Width - 20;
-        if (p.Y >= ui.Top && p.Y <= ui.Top + ui.Height)
-            ui.Top = p.Y > area.Top + area.Height / 2 ? area.Top + 20 : area.Bottom - ui.Height - 20;
+        paused = voicePause = false;
+        handed = true;
+        Hands.Watch();
+        halo.Set(true);
+        Emit("paused", new { on = false, why = "" });
+        TrayUpdate();
+    }
+    void BeginWatch(bool acts)
+    {
+        if (!Hands.Begin(acts))
+            Diag.Write("Hands", "Watching mouse and keyboard is not possible. F8 and the buttons still work.");
+        if (handover == null)
+        {
+            handover = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+            handover.Tick += (o, e) => Handover();
+        }
+        handover.Start();
+    }
+    void EndWatch()
+    {
+        if (handover != null)
+            handover.Stop();
+        Hands.End();
+    }
+    // Aster's input is refused from the moment the user is noticed. This turns it into a pause, or into the end of the task.
+    void Handover()
+    {
+        int what = Hands.Taken;
+        if (what == 0 || job == null)
+            return;
+        if (what == Hands.Twice)
+        {
+            Diag.Write("Hands", "Esc twice");
+            Stop();
+            return;
+        }
+        if (paused || approval != null)
+            return;
+        Diag.Write("Hands", what == Hands.Moved ? "The user moved the mouse" : what == Hands.Clicked ? "The user clicked" : "The user typed");
+        if (workflow != null && !live)
+        {
+            Note("TAKEN OVER: the user used the mouse or keyboard. The run ends here.");
+            Stop();
+            return;
+        }
+        takenAt = DateTime.Now;
+        Hold(what == Hands.Typed ? "You are typing" : "You have the mouse");
+        Log("Paused", "You took over. Press Resume, type “go on” or say it after “" + Phrases.Shown(prefs.jarvis) + "”.");
+        Show();
+    }
+    // Asked right before every input.
+    bool Held(CancellationToken ct)
+    {
+        Handover();
+        return paused || corrected || switched || ct.IsCancellationRequested;
+    }
+    // Speech while a task is running or paused: an order, or something that changes the task.
+    async void Interject(bool afterWake)
+    {
+        var mine = job;
+        string text;
+        try
+        {
+            text = await Hear(mine.Token, afterWake);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception e)
+        {
+            if (job == mine)
+            {
+                Log("Microphone", e.GetBaseException().Message);
+                State(paused ? "Paused" : "Thinking", true);
+            }
+            return;
+        }
+        // The task may have ended in the meantime.
+        if (job != null && job != mine)
+            return;
+        if (job == mine)
+            State(paused ? "Paused" : "Thinking", true);
+        Reply(text, true, false);
+        Chat(false);
     }
     async Task Gate(CancellationToken ct)
     {
@@ -513,42 +626,12 @@ partial class Aster
             await Task.Delay(100, ct);
         ct.ThrowIfCancellationRequested();
     }
-    internal static void EnforceMode(bool inspect, Step step)
+    internal static void EnforceMode(bool inspect, Step step, bool showing = false)
     {
+        if (showing ? step.op != "show" && step.op != "done" && step.op != "ask" && step.op != "wait" : step.op == "show")
+            throw new InvalidOperationException("Show me blocked the proposed action. Aster only points in this mode.");
         if (inspect && step.op != "done" && step.op != "ask" && step.op != "wait")
             throw new InvalidOperationException("View only blocked the proposed action. Try rephrasing your question.");
-    }
-    // Waits until the screen stops changing instead of sleeping a fixed time. Returns whether the settled
-    // screen differs from the one before the action. Hover and press animations that fade back do not count.
-    static async Task<bool> Settle(byte[] before, int limit, CancellationToken ct, bool[] ignore = null)
-    {
-        var watch = Stopwatch.StartNew();
-        byte[] previous = null;
-        bool moving = false;
-        int calm = 0;
-        await Task.Delay(60, ct);
-        while (watch.ElapsedMilliseconds < limit)
-        {
-            var now = await Task.Run(() => Frame.Quick(), ct);
-            if (now == null || before == null)
-            {
-                await Task.Delay(450, ct);
-                return true;
-            }
-            if (!moving && Frame.Difference(before, now, ignore) > 7)
-                moving = true;
-            if (previous != null && Frame.Difference(previous, now, ignore) <= 7)
-            {
-                if (++calm >= 2 && (moving || watch.ElapsedMilliseconds >= 450))
-                    break;
-            }
-            else
-                calm = 0;
-            previous = now;
-            await Task.Delay(75, ct);
-        }
-        return previous == null || Frame.Difference(before, previous, ignore) > 7 ||
-               (calm < 2 && moving && watch.ElapsedMilliseconds >= limit);
     }
     // Runs one PowerShell command for the user, asking first unless it only reads information.
     async Task<Commands.Result> RunCommand(string command, bool typed, CancellationToken ct)
@@ -589,7 +672,65 @@ partial class Aster
         Uri url;
         return m.Success && Uri.TryCreate(m.Groups[1].Value, UriKind.Absolute, out url) && url.Host != "" && url.UserInfo == "" && !url.IsUnc ? url : null;
     }
-    async Task Operate(string goal, Step local, CancellationToken ct, bool inspect = false, string opened = null)
+    readonly Pointers pointers = new Pointers();
+    // Shows the marks and waits until the user did what they say, did something else, or a minute has passed.
+    async Task<Seen> Pointed(List<Step> marks, IntPtr window, CancellationToken ct)
+    {
+        var done = new TaskCompletionSource<Seen>();
+        var start = Frame.Quick();
+        bool tried = false;
+        Action<Seen> ended = seen =>
+        {
+            if (seen == Seen.Elsewhere)
+                tried = true;
+            else
+                done.TrySetResult(seen);
+        };
+        pointers.Ended += ended;
+        try
+        {
+            pointers.Show(marks, window, 60);
+            while (!done.Task.IsCompleted)
+            {
+                await Task.WhenAny(done.Task, Task.Delay(250, ct));
+                ct.ThrowIfCancellationRequested();
+                if (corrected || paused || switched)
+                    return Seen.Nothing;
+                // A click elsewhere counts only when it changed something.
+                if (tried && !done.Task.IsCompleted)
+                {
+                    var now = Frame.Quick();
+                    if (start != null && now != null && Frame.Difference(start, now) > 60)
+                        return Seen.Elsewhere;
+                }
+            }
+            return done.Task.Result;
+        }
+        finally
+        {
+            pointers.Ended -= ended;
+            pointers.Clear();
+        }
+    }
+    void Remember(string text)
+    {
+        if (answered == null)
+            return;
+        past.Add(new[] { text + string.Concat(added.Select(a => ". " + a)), answered });
+        if (past.Count > 3)
+            past.RemoveAt(0);
+        pastAt = DateTime.Now;
+    }
+    // The task loop is running, so the user's words are corrections and not the first request.
+    bool remoteRunning;
+    // Everything heard so far belongs to what Aster says or said itself.
+    void Unhear()
+    {
+        var ear = listener as Ear ?? chatEar;
+        if (talk != null && ear != null && !capturing)
+            ear.Drop();
+    }
+    async Task Operate(string goal, Step local, CancellationToken ct, bool inspect = false, string opened = null, Guide guide = Guide.None)
     {
         // "Open X" runs instantly when X is an installed app. Otherwise the model works it out on screen.
         LaunchApp quick = null;
@@ -603,7 +744,8 @@ partial class Aster
         var server = planner;
         if (remote)
         {
-            bool setting = setupState == "loading" || setupState == "checking";
+            // While a better model downloads, the current one keeps working.
+            bool setting = setupState == "checking" || (setupState == "loading" && !Local.Installed);
             if (server == null || (server.Managed && (setting || !Local.Installed)))
             {
                 result = "Needs setup";
@@ -611,6 +753,7 @@ partial class Aster
                     Answer("For that task, turn on screen tasks in Settings. Local commands are listed in the guide.");
                 else
                 {
+                    Small(false);
                     Answer(setting ? "Aster is still getting its AI model. Try that again when it is ready."
                                    : "Aster needs its AI model for that. Set it up first.");
                     OpenSetup(true);
@@ -651,6 +794,11 @@ partial class Aster
             server.Manner += Recall.Note(known);
             Log("Memory", string.Join("\n", known));
         }
+        if (server != null && overheard)
+            server.Manner += Conversation.Overheard;
+        if (server != null)
+            server.Pointing = guide != Guide.None;
+        remoteRunning = true;
         var memory = new TaskMemory();
         if (pastAt > DateTime.Now.AddMinutes(-20))
             memory.Before = TaskMemory.Earlier(past);
@@ -660,28 +808,76 @@ partial class Aster
         var queue = new Queue<Step>();
         var expected = IntPtr.Zero;
         // Screenshot width for the next turn. 0 sends none: after a command, its text output is enough.
-        int width = 1280;
-        if (remote && (!compact || kept) && prefs.dock)
-        {
-            if (!compact)
-            {
-                previousWindowState = ui.WindowState;
-                SizeMode(true);
-            }
-            restorePanel = true;
-        }
-        captureExcluded = SetWindowDisplayAffinity(self, 0x11);
+        int width = server == null ? 0 : server.Width;
+        Exclude(true);
         ui.Topmost = true;
         int blocked = 0;
         bool nudged = false, unsaved = false;
+        // Questions thrown away for the current step because the screen changed, and how long the last wait took.
+        int renewed = 0;
+        long waited = 0;
+        BeginWatch(remote && !inspect && guide == Guide.None);
+        if (guide != Guide.None)
+            halo.Set(false);
         while (true)
         {
             await Gate(ct);
+            if (corrected)
+            {
+                corrected = false;
+                queue.Clear();
+                // "No, where is the ruler?" asks for another kind of help, and "do it for me" ends the pointing.
+                var said = added.LastOrDefault();
+                if (guide != Guide.None && Butler.Handed(said) && !showMode)
+                {
+                    guide = Guide.None;
+                    server.Pointing = false;
+                    BeginWatch(remote && !inspect);
+                    halo.Set(true);
+                }
+                else if (guide != Guide.None && Butler.Shows(said) != Guide.None)
+                    guide = Butler.Shows(said);
+            }
+            if (switched)
+            {
+                // The switch in the bar. A request that asks to be shown something stays one.
+                switched = false;
+                if (showMode && guide == Guide.None && remote && !inspect)
+                {
+                    if (!server.Managed)
+                        throw new Exception(ShowNeeds);
+                    guide = Guide.How;
+                    server.Pointing = true;
+                    queue.Clear();
+                    BeginWatch(false);
+                    halo.Set(false);
+                    memory.Note("The user switched to Show me. From now on only show the next step. The user does it.");
+                }
+                else if (!showMode && guide != Guide.None && Butler.Shows(goal) == Guide.None)
+                {
+                    guide = Guide.None;
+                    server.Pointing = false;
+                    BeginWatch(!inspect);
+                    halo.Set(true);
+                    memory.Note("The user switched Show me off. Do the rest yourself.");
+                }
+            }
+            if (handed)
+            {
+                handed = false;
+                queue.Clear();
+                renewed = 0;
+                memory.Note("The user took over for a while and then gave control back. The screen may be different now. Check what is already done and go on from there.");
+            }
             var stepWatch = Stopwatch.StartNew();
-            if (restorePanel && !compact)
-                SizeMode(true);
+            // The window makes room. When the user opens it during a pause, it does so again with the next step.
+            if (remote && prefs.dock && !small)
+            {
+                Small(true);
+                docked = true;
+            }
             bool following = queue.Count > 0;
-            if (!following && memory.Observe())
+            if (!following && renewed == 0 && memory.Observe())
                 Log("Compacted", "Older steps summarized by window and outcome. Plan, notes and recent steps kept.");
             Emit("progress", new { observations = memory.Observations, actions = memory.Actions,
                                    compactions = memory.Compactions });
@@ -695,6 +891,7 @@ partial class Aster
                                               : "Launch this Windows application?", null, null, ct, "Open " + quick.name,
                                  new[] { new[] { "App", quick.name }, new[] { "Starts", quick.target } });
                 State("Opening " + quick.name, true);
+                Forbid("open " + quick.name);
                 var window = await Launcher.Open(quick, ct);
                 Log("Opened", window ?? quick.name);
                 Answer(window != null ? "Opened " + quick.name + "."
@@ -702,10 +899,22 @@ partial class Aster
                 return;
             }
             await Uncover(last, ct);
-            using (var frame = new Frame())
+            // Taken before the picture, so that a change in between is noticed too.
+            var still = Frame.Quick();
+            // The picture that the model has read while the user was talking, if the screen is still the same.
+            var foreseen = ahead;
+            ahead = null;
+            if (foreseen != null && (width != foreseen.width || !foreseen.Fits(Desktop.GetForegroundWindow(), still)))
+            {
+                foreseen.Drop();
+                foreseen = null;
+            }
+            if (foreseen != null)
+                still = foreseen.still;
+            using (var frame = foreseen != null ? foreseen.Take() : new Frame())
             {
                 Show();
-                if (frame.window == self || frame.window == IntPtr.Zero)
+                if (Own(frame.window) || frame.window == IntPtr.Zero)
                     throw new Exception("Focus a target window and try again.");
                 if (following && frame.window != expected)
                 {
@@ -713,7 +922,6 @@ partial class Aster
                     queue.Clear();
                     continue;
                 }
-                var still = Frame.Quick();
                 if (!following)
                     State(remote ? (memory.Observations == 1 ? "Planning" : "Thinking") : "Reading the screen", true);
                 Step step;
@@ -723,38 +931,85 @@ partial class Aster
                 else if (remote)
                 {
                     var think = Stopwatch.StartNew();
-                    step = await server.Next(frame, goal, memory.Context, ct, memory.NeedsPlan, width);
+                    // A question to the local model costs nothing, so it starts early and is asked again when the screen
+                    // turns out to go on changing. A video must not keep Aster from answering, so only twice per step.
+                    step = null;
+                    string where = "";
+                    var wish = goal + Conversation.Added(added);
+                    var beside = Frame.Beside(frame.area, frame.image.Size);
+                    using (thinking = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                        try
+                        {
+                            if (server.Managed && captureExcluded && still != null && width > 0 && renewed < 2)
+                                step = await Eyes.Watch(token => server.Next(frame, wish, memory.Context, token, memory.NeedsPlan, width, foreseen), still, thinking.Token, beside, () => Elsewhere(frame.window));
+                            else
+                                step = await server.Next(frame, wish, memory.Context, thinking.Token, memory.NeedsPlan, width, foreseen);
+                        }
+                        catch (ScreenChanged e)
+                        {
+                            where = e.Where;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // New words of the user stop the thought, not the task.
+                            if (ct.IsCancellationRequested || !corrected && !switched)
+                                throw;
+                        }
+                        finally
+                        {
+                            thinking = null;
+                        }
+                    if (step == null)
+                    {
+                        renewed++;
+                        memory.Late();
+                        if (corrected || switched)
+                        {
+                            Diag.Write("Step", memory.Observations + " asked again, the user changed something after " + think.ElapsedMilliseconds + " ms");
+                            continue;
+                        }
+                        Diag.Write("Step", memory.Observations + " asked again, the screen changed after " + think.ElapsedMilliseconds + " ms: " + where);
+                        await Eyes.Calm(1 + renewed, 3000, ct, beside);
+                        continue;
+                    }
+                    // Letters for a field that does not have the keyboard would go nowhere.
+                    if (!step.into.IsEmpty && !await Task.Run(() => Guard.Same(step.into, Guard.Field()), ct))
+                        step = step.Enter();
                     foreach (var later in step.then)
                         queue.Enqueue(later);
                     thinkMs = think.ElapsedMilliseconds;
-                    Diag.Write("Step", memory.Observations + " " + step.op + (step.mark > 0 ? " listed" : "") + " · " + server.Listed + " controls · " + server.Timing);
+                    Diag.Write("Step", memory.Observations + " " + step.op + (step.mark > 0 ? " listed" : "") + " · " + server.Listed + " controls · wait " + waited + " ms · " + server.Timing + (renewed > 0 ? " · asked again " + renewed + "×" : ""));
+                    renewed = 0;
+                    waited = 0;
                     bool hadPlan = memory.Plan != null;
                     memory.Update(step);
                     if (memory.Plan != null)
                         Emit("plan", new { steps = memory.Plan, done = memory.Progress });
                     if (!hadPlan && memory.Plan != null && memory.Plan.Length > 1)
                         Log("Plan", string.Join("\n", memory.Plan.Select((p, i) => (i + 1) + ". " + p)));
-                    var intent = !string.IsNullOrWhiteSpace(step.reason) ? step.reason
+                    var intent = !string.IsNullOrWhiteSpace(step.thought) ? step.thought
+                                 : !string.IsNullOrWhiteSpace(step.reason) ? step.reason
                                  : step.op == "run" ? "Run a command"
                                  : step.op == "done" || step.op == "ask" || step.op == "look" || step.op == "wait"
                                      ? ""
                                      : TaskMemory.Intent(step, step.target);
                     if (intent != "")
                         Emit("thought", intent);
+                    Emit("action", step.op == "run" ? "Run a command" : step.op == "done" || step.op == "ask" || step.op == "look" || step.op == "wait" || step.op == "show" ? "" : TaskMemory.Intent(step, step.target));
                     if (step.op == "look")
                     {
                         // A first look, or a sharper one when small text was unreadable.
-                        if (width >= 1920)
+                        if (width >= Planner.Sharp)
                             memory.NoProgress("Already looked at the sharpest screenshot. Act, scroll or ask.");
-                        width = width == 0 ? 1280 : 1920;
+                        width = Planner.Sharp;
                         continue;
                     }
-                    width = 1280;
+                    width = server.Width;
                 }
                 else
                     step = local;
                 ct.ThrowIfCancellationRequested();
-                if (paused)
+                if (Held(ct))
                 {
                     await Gate(ct);
                     continue;
@@ -772,10 +1027,50 @@ partial class Aster
                 {
                     memory.NoProgress("Waited for the screen to change.");
                     State("Waiting for the screen", true);
-                    await Settle(Frame.Quick(), 3000, ct);
+                    await Eyes.Settle(Frame.Quick(), 3000, ct);
                     continue;
                 }
-                EnforceMode(inspect, step);
+                EnforceMode(inspect, step, guide != Guide.None);
+                // A pretended conversation must not touch the real desktop unless its file says @hands.
+                if (step.op != "show" && step.op != "done" && step.op != "ask" && step.op != "wait")
+                {
+                    Forbid(step.op + " " + step.target + " " + step.arg);
+                    if (step.op != "open")
+                        Foreign(frame.window, step.op + " " + step.target);
+                }
+                if (step.op == "show")
+                {
+                    var shown = new[] { step }.Concat(step.then).ToList();
+                    queue.Clear();
+                    foreach (var one in shown)
+                        Log("Shown", one.target + "   ·   " + one.arg);
+                    var note = string.Join(" ", shown.Select(s => Regex.Replace(s.arg, @"(?<![.!?])$", ".")));
+                    Show();
+                    if (guide == Guide.Where)
+                    {
+                        // The marks stay when the task is over.
+                        pointers.Show(shown, frame.window, 15);
+                        Answer(note);
+                        return;
+                    }
+                    State(shown[0].arg, true);
+                    var spoken = Speak(note);
+                    var seen = await Pointed(shown, frame.window, ct);
+                    if (seen == Seen.Nothing)
+                        continue;
+                    if (seen == Seen.Late)
+                    {
+                        Answer("I've stopped pointing. Ask me again when you want to go on.");
+                        return;
+                    }
+                    var names = string.Join(", ", shown.Select(s => s.target));
+                    if (seen == Seen.There || seen == Seen.Typed)
+                        memory.Record(seen == Seen.There ? "The user followed what you showed (" + names + ")" : "You showed " + names + " and the user typed something", frame.title);
+                    else
+                        memory.Note("You showed " + names + ", but the user did something else. Look where they are now and show the next useful step from there.");
+                    await Eyes.Settle(still, 2500, ct, null, true);
+                    continue;
+                }
                 if (step.op == "run")
                 {
                     if (!prefs.commands)
@@ -847,7 +1142,16 @@ partial class Aster
                     ct.ThrowIfCancellationRequested();
                 }
                 string target = probe.name;
-                var intruded = remote ? Guard.Intrudes(step, frame.title, probe, goal) : null;
+                var shield = Guard.Weakens(step, probe);
+                if (shield != null)
+                {
+                    result = "Needs help";
+                    Show();
+                    Log("Refused", "Would weaken protection: " + shield);
+                    Answer("I don't switch protection off. “" + shield + "” is on the screen if you want to do it yourself.");
+                    return;
+                }
+                var intruded = remote ? Guard.Intrudes(step, frame.title, probe, asked) : null;
                 if (intruded != null && !nudged)
                 {
                     nudged = true;
@@ -876,7 +1180,7 @@ partial class Aster
                         continue;
                     }
                 }
-                if (paused)
+                if (Held(ct))
                 {
                     Show();
                     await Gate(ct);
@@ -884,7 +1188,7 @@ partial class Aster
                 }
 
                 // The model likes to save its work. Nobody asked for that, so it is skipped instead of asking the user.
-                if (remote && !unsaved && Guard.Unasked(step, goal))
+                if (remote && !unsaved && Guard.Unasked(step, goal + Conversation.Added(added)))
                 {
                     unsaved = true;
                     queue.Clear();
@@ -893,7 +1197,7 @@ partial class Aster
                     memory.NoProgress("Skipped saving: the goal does not ask for it. If the rest is done, answer done.");
                     continue;
                 }
-                bool review = prefs.strict || intruded != null || Guard.Ask(step, frame.title, probe, remote, true, goal);
+                bool review = prefs.strict || intruded != null || Guard.Ask(step, frame.title, probe, remote, true, asked);
                 if (review)
                 {
                     Diag.Write("Approval", step.op + " · model risk " + step.risk + " · control " +
@@ -913,11 +1217,11 @@ partial class Aster
                                          new[] { "Control", (target == "" ? "No accessible label" : target) +
                                                                 (probe.role != "" ? " · " + probe.role : "") },
                                          new[] { "Dialog", probe.context },
-                                         new[] { "Model's reason", step.reason },
+                                         new[] { "Model's reason", string.IsNullOrWhiteSpace(step.thought) ? step.reason : step.thought },
                                          new[] { "Model's risk", step.risk },
                                          new[] { "Input", step.ToString() } });
                 }
-                if (ui.IsVisible)
+                if (ui.IsVisible || small)
                     await Uncover(frame.window, ct, step);
                 using (var now = new Frame())
                 {
@@ -937,7 +1241,7 @@ partial class Aster
                     }
                 }
                 ct.ThrowIfCancellationRequested();
-                if (paused)
+                if (Held(ct))
                 {
                     Show();
                     await Gate(ct);
@@ -950,6 +1254,13 @@ partial class Aster
                 int ok = app != null ? (await Launcher.Open(app, ct) != null ? 1 : 1)
                                      : await Task.Run(() => Desktop.Do(step, frame.window), ct);
                 ct.ThrowIfCancellationRequested();
+                Handover();
+                if (ok == 0 && (paused || ct.IsCancellationRequested))
+                {
+                    memory.Note("The input for " + desc + " stopped because the user took the mouse or keyboard. Only part of it may have arrived.");
+                    Show();
+                    continue;
+                }
                 if (ok == 0)
                 {
                     if (!remote || ++blocked > 2)
@@ -963,7 +1274,6 @@ partial class Aster
                     continue;
                 }
                 blocked = 0;
-                acted = true;
                 var executed = string.IsNullOrWhiteSpace(step.target) ? desc : step.target + "   ·   " + desc;
                 Log("Executed", executed);
                 if (!remote)
@@ -974,19 +1284,41 @@ partial class Aster
                     return;
                 }
                 State("Watching the result", true);
+                var settling = Stopwatch.StartNew();
                 bool slow = step.op == "open" || (step.op == "key" && step.arg == "enter") || step.op == "double";
-                bool changed;
-                if (queue.Count > 0 && (step.op == "type" || step.op == "key"))
+                bool changed = false;
+                if (step.op == "click" && !step.into.IsEmpty)
+                {
+                    // A page that is still loading gives the field the keyboard late.
+                    for (int i = 0; i < 20 && !changed; i++)
+                    {
+                        await Task.Delay(50, ct);
+                        changed = await Task.Run(() => Guard.Same(step.into, Guard.Field()), ct);
+                    }
+                }
+                else if (queue.Count > 0 && (step.op == "type" || step.op == "key"))
                 {
                     // More keys follow for the same control: give the app a moment, not a full settle.
                     await Task.Delay(step.op == "key" ? 130 : 60, ct);
                     changed = true;
                 }
                 else
-                    changed = await Settle(before, slow ? 3500 : 1800, ct, ignore);
-                // Thin lines change few of the sampled cells, so any difference counts for a drawing.
-                if (step.op == "draw" && !changed)
-                    changed = Frame.Difference(before, Frame.Quick(), ignore) > 0;
+                    changed = await Eyes.Settle(before, slow ? 3500 : 1800, ct, ignore, slow);
+                // A click into a field moves only a thin line. It worked when the field has the keyboard now.
+                if (!changed && step.op == "click" && (probe.role == "Edit" || probe.role == "ComboBox"))
+                    changed = await Task.Run(() => Guard.Field().Contains(step.x, step.y), ct);
+                waited = settling.ElapsedMilliseconds;
+                // Thin lines change few of the sampled cells, and a wrong tool changes something else, so a drawing is checked
+                // along its own lines.
+                bool lost = false;
+                if (step.op == "draw")
+                    using (var after = new Frame())
+                    {
+                        var traced = await Task.Run(() => frame.Traced(after, step), ct);
+                        changed = traced > .5;
+                        lost = !changed;
+                        Diag.Write("Step", "Drawing followed to " + (int)(traced * 100) + " %");
+                    }
                 var front = Desktop.GetForegroundWindow();
                 // Opening an app is expected to change the window. Anything else that does ends the sequence.
                 if (step.op != "open" && front != frame.window)
@@ -996,6 +1328,8 @@ partial class Aster
                               frame.title, changed);
                 if (!changed)
                     memory.Tried(attempt);
+                if (lost)
+                    memory.Note("The drawing did not appear along its lines, so it is not done. Probably a tool from Shapes is selected. Press ctrl+z if something wrong is there, select Pencil or Brushes, then draw again.");
                 if (!changed)
                     Log("No change", "The screen did not visibly change. Aster will try another way.");
                 Steps.Add(thinkMs, stepWatch.ElapsedMilliseconds);
@@ -1009,6 +1343,7 @@ partial class Aster
     static extern bool ShowWindowAsync(IntPtr h, int mode);
     async Task SwitchTo(string query, CancellationToken ct)
     {
+        Forbid("switch windows");
         IntPtr target = IntPtr.Zero;
         string title = "";
         foreach (var process in Process.GetProcesses())
@@ -1059,13 +1394,16 @@ partial class Aster
     {
         if (Ear.Available && Whisper.Available)
         {
-            Ear ear = listener as Ear;
+            Ear ear = listener as Ear ?? chatEar;
             bool own = ear == null;
             try
             {
                 var warm = Whisper.Warm();
                 if (planner != null && planner.Managed)
                     Local.Preload();
+                leading = null;
+                if (job != null && !remoteRunning)
+                    Foresee();
                 if (own)
                 {
                     ear = await Task.Run(() => new Ear(), ct);
@@ -1089,14 +1427,22 @@ partial class Aster
                         else
                             Speech.Cue();
                     }
-                    var pcm = await ear.Listen(ct, afterWake ? 5 : 7, afterWake ? 3 : 2);
+                    var said = await ear.Listen(ct, afterWake ? 5 : 7, afterWake ? 3 : 2, words => ui.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (!capturing)
+                            return;
+                        Emit("hearing", words);
+                        if (!remoteRunning)
+                            Lead(words);
+                    })));
                     capturing = false;
                     Emit("listening", false);
-                    if (pcm == null)
+                    if (said == null)
                         break;
                     State("Transcribing…", true);
                     await warm;
-                    var raw = await Whisper.Transcribe(pcm, ct);
+                    var raw = said.text ?? await Whisper.Transcribe(said.pcm, ct);
+                    Diag.Write("Voice", "Sentence " + said.sense.ToString().ToLowerInvariant() + ", ended after " + said.waited + " ms of silence");
                     var text = Phrases.Strip(raw, reply);
                     if (text != "")
                         return text;
@@ -1147,7 +1493,8 @@ partial class Aster
                      "Aster stays elevated until you quit it. Approval checks still apply to every action.",
                      "Administrator window");
         Directory.CreateDirectory(Diag.Folder);
-        File.WriteAllText(ResumeFile, goal);
+        // Words that came through the open microphone stay without the rights of a request.
+        File.WriteAllText(ResumeFile, (asked == "" ? "~" : "") + goal);
         try
         {
             Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--recovered --resume") {
@@ -1174,7 +1521,7 @@ partial class Aster
             File.Delete(ResumeFile);
             await Task.Delay(600);
             Emit("toast", new { text = "Running as administrator. Continuing your task.", kind = "ok" });
-            Start(goal);
+            Start(goal.TrimStart('~'), false, false, false, !goal.StartsWith("~"));
         }
         catch (Exception e)
         {
@@ -1211,11 +1558,11 @@ partial class Aster
     }
     void LoadReminders()
     {
-        if (ticking != null || workflow != null)
+        if (ticking != null)
             return;
         try
         {
-            if (File.Exists(remindersFile))
+            if (workflow == null && File.Exists(remindersFile))
                 reminders = json.Deserialize<List<Reminder>>(File.ReadAllText(remindersFile)) ?? reminders;
         }
         catch (Exception e)
@@ -1235,7 +1582,13 @@ partial class Aster
             var text = string.Join(" ", ready.Select(r => Due(r, now)).ToArray());
             if (prefs.jarvis)
                 text = Butler.Sir(text);
+            // On the screen too, whatever the user is doing. The notification stays in Windows for later.
+            Surface();
             Emit("toast", new { text, kind = "ok", stay = true });
+            if (fromTray)
+                LeaveLater();
+            if (workflow != null)
+                return;
             tray.Balloon("Aster", text);
             Speech.Cue();
             var spoken = Speak(text);
@@ -1272,6 +1625,8 @@ partial class Aster
     }
     async Task Perform(Butler.Skill s, CancellationToken ct)
     {
+        if (s.Acts)
+            Forbid(s.kind);
         if (s.Acts && prefs.strict)
             await Review(s.kind == "window" || s.kind == "desktop" ? "Change this window?" : s.kind == "lock" ? "Lock this PC?" : s.kind == "shot" ? "Save a screenshot?"
                          : s.kind == "upgrade" ? "Update Aster?" : "Change sound or playback?", "", null, null, ct);
@@ -1408,7 +1763,7 @@ partial class Aster
         case "window":
         {
             var target = last;
-            if (!Handy.Usable(target) || target == self)
+            if (!Handy.Usable(target) || Own(target))
                 throw new Exception("There is no window to change. Click the window first.");
             if (Elevation.Blocked(target))
                 throw new Exception("That window runs as administrator, so Windows does not let Aster change it.");
@@ -1436,7 +1791,8 @@ partial class Aster
             break;
         case "shot":
         {
-            ui.Hide();
+            Conceal();
+            bar.Hide();
             halo.Set(false);
             await Task.Delay(220, ct);
             string file;
@@ -1460,21 +1816,27 @@ partial class Aster
                                      due = s.at != null ? s.at.Value.ToUniversalTime() : DateTime.UtcNow + s.span });
         SaveReminders();
     }
-    async void Start(string text, bool byVoice = false, bool inspect = false, bool afterWake = false)
+    // trusted: typed, or said right after the name or F9. Other sentences of an open conversation are not.
+    async void Start(string text, bool byVoice = false, bool inspect = false, bool afterWake = false, bool trusted = true)
     {
-        bool hidden = !ui.IsVisible;
-        Stop();
+        // The next task keeps the bar, so the window does not flash up in between.
+        bool stays = docked;
+        docked = false;
+        // A typed request ends an open conversation, a spoken one continues it.
+        if (text != null && !byVoice)
+            Stop();
+        else
+            Cancel();
+        docked = stays;
+        switched = false;
+        added.Clear();
+        corrected = remoteRunning = false;
+        asked = "";
+        overheard = !trusted;
+        bool spoke = byVoice || text == null;
         result = "Completed";
-        if (hidden)
-        {
-            fromTray = true;
-            if (!compact)
-            {
-                previousWindowState = WindowState.Normal;
-                restorePanel = true;
-                SizeMode(true);
-            }
-        }
+        if (spoke || !ui.IsVisible || ui.WindowState == WindowState.Minimized)
+            Surface();
         byVoiceNow = byVoice || text == null;
         Emit("begin", text);
         var current = job = new CancellationTokenSource();
@@ -1491,7 +1853,10 @@ partial class Aster
                 text = await Hear(ct, afterWake);
                 ct.ThrowIfCancellationRequested();
                 Emit("transcript", text);
+                heardCount++;
             }
+            if (spoke)
+                Chat(false);
             text = text.Trim();
             if (text == "")
             {
@@ -1516,7 +1881,8 @@ partial class Aster
             }
             lastGoal = text;
             answered = null;
-            if (skill != null && !(inspect && skill.Acts))
+            asked = trusted ? text : "";
+            if (skill != null && !((inspect || showMode) && skill.Acts))
             {
                 await Perform(skill, ct);
                 return;
@@ -1528,9 +1894,22 @@ partial class Aster
                               null, ct, true);
                 return;
             }
-            if (text.StartsWith("switch to ", StringComparison.OrdinalIgnoreCase))
+            if (!showMode && text.StartsWith("switch to ", StringComparison.OrdinalIgnoreCase))
             {
                 await SwitchTo(text.Substring(10).Trim(), ct);
+                return;
+            }
+            var guide = planner != null && planner.Managed && !text.StartsWith(">") ? Butler.Shows(text) : Guide.None;
+            if (showMode && guide == Guide.None)
+            {
+                if (planner != null && !planner.Managed)
+                    throw new Exception(ShowNeeds);
+                guide = Guide.How;
+            }
+            if (guide != Guide.None)
+            {
+                await Operate(text, null, ct, false, null, guide);
+                Remember(text);
                 return;
             }
             // The user named the address, so it opens without another question unless every action is reviewed.
@@ -1541,6 +1920,7 @@ partial class Aster
             {
                 if (prefs.strict)
                     await Review("Open this folder?", place, null, null, ct);
+                Forbid("open a folder");
                 Process.Start(new ProcessStartInfo("explorer.exe", "\"" + place + "\"") { UseShellExecute = true });
                 Log("Opened", place);
                 Answer("Opened " + Recall.You(text.Substring(text.IndexOf("my ", StringComparison.OrdinalIgnoreCase)).TrimEnd('.', '!', '?', ' ')) + ".");
@@ -1552,6 +1932,7 @@ partial class Aster
                 if (prefs.strict)
                     await Review("Open in your default browser?", url.AbsoluteUri, null, null, ct);
                 var before = Desktop.GetForegroundWindow();
+                Forbid("open " + url.Host);
                 Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
                 Log("Opened", url.Host);
                 if (!more || planner == null)
@@ -1562,9 +1943,9 @@ partial class Aster
                 if (planner.Managed)
                     Local.Preload();
                 State("Opening " + url.Host, true);
-                for (int i = 0; i < 20 && (Desktop.GetForegroundWindow() == before || Desktop.GetForegroundWindow() == self); i++)
+                for (int i = 0; i < 20 && (Desktop.GetForegroundWindow() == before || Own(Desktop.GetForegroundWindow())); i++)
                     await Task.Delay(100, ct);
-                await Settle(Frame.Quick(), 2500, ct);
+                await Eyes.Settle(Frame.Quick(), 2500, ct);
                 opened = url.Host;
             }
             // "> command" runs exactly what was typed.
@@ -1578,21 +1959,22 @@ partial class Aster
             }
             var step = Desktop.Parse(text);
             // "Open X and ..." opens X right away, so the model starts with the app already on screen.
-            var lead = Regex.Match(text, @"^(?:please\s+)?(?:open|launch|start)\s+(.{2,40}?)\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+|\s+to\s+(?=(?:write|type|draw|make|create|calculate|work|search|play|find|check)\b))\S",
-                                   RegexOptions.IgnoreCase);
-            if (opened == null && lead.Success && !prefs.strict && planner != null)
+            var lead = Conversation.Lead(text);
+            if (opened == null && lead != null && !prefs.strict && planner != null)
             {
-                var app = await Task.Run(() => Launcher.Find(lead.Groups[1].Value, true), ct);
+                var app = await Task.Run(() => Launcher.Find(lead, true), ct);
                 if (app != null && !app.system)
                 {
+                    Forbid("open " + app.name);
                     if (planner.Managed)
                         Local.Preload();
                     State("Opening " + app.name, true);
-                    if (await Launcher.Open(app, ct) != null)
+                    bool begun = early != null && earlyApp == app.name && (DateTime.Now - earlyAt).TotalSeconds < 20;
+                    if (await (begun ? early : Launcher.Open(app, ct)) != null)
                     {
                         opened = app.name;
                         Log("Opened", app.name);
-                        await Settle(Frame.Quick(), 1200, ct);
+                        await Eyes.Settle(Frame.Quick(), 1200, ct);
                     }
                 }
             }
@@ -1607,13 +1989,7 @@ partial class Aster
                 return;
             }
             await Operate(text, opened != null ? null : step, ct, false, opened);
-            if (answered != null)
-            {
-                past.Add(new[] { text, answered });
-                if (past.Count > 3)
-                    past.RemoveAt(0);
-                pastAt = DateTime.Now;
-            }
+            Remember(text);
         }
         catch (Exception e)
         {
@@ -1634,6 +2010,19 @@ partial class Aster
         {
             if (job == current)
             {
+                early = null;
+                remoteRunning = false;
+            }
+            // Said in the last moment, or while something ran that does not listen: it becomes the next task.
+            var late = job == current && corrected && !ct.IsCancellationRequested && result == "Completed" ? added.LastOrDefault() : null;
+            if (late != null)
+                ui.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (job == null)
+                        Start(late, true, viewMode, false, false);
+                }));
+            if (job == current)
+            {
                 job = null;
                 Desktop.Halt();
                 if (!closing)
@@ -1646,7 +2035,20 @@ partial class Aster
     }
     // Developer workflow runner: each line of the task file runs as a normal task. Lines starting with
     // @launch start a program or URL first, @wait N pauses. Approval requests are denied and recorded.
+    // @hear says a sentence into a pretended microphone, with | for a pause of 1.3 seconds. The real one stays closed.
+    // @press uses a button of the bar, such as "@press mode 2" or "@press run what time is it". After @asks an approval
+    // waits for "@press allow" or "@press deny", but only while input is blocked. @page writes down the history of the page.
+    // With ASTER_HIDDEN=1 the run begins in the tray, as after a start with Windows.
     string[] workflow;
+    Stage stage;
+    bool hands, asks;
+    void Forbid(string what)
+    {
+        if (stage == null || hands)
+            return;
+        Note("INPUT BLOCKED: " + what);
+        throw new InvalidOperationException("The test runner allows no input.");
+    }
     StreamWriter transcript;
     TaskCompletionSource<string> finished;
     void Note(string line)
@@ -1656,6 +2058,8 @@ partial class Aster
     }
     async void RunWorkflow()
     {
+        if (transcript != null)
+            return;
         transcript = new StreamWriter(workflow[1], false, System.Text.Encoding.UTF8) { AutoFlush = true };
         int n = 0, done = 0;
         var total = Stopwatch.StartNew();
@@ -1674,6 +2078,51 @@ partial class Aster
             if (line.StartsWith("@wait "))
             {
                 await Task.Delay((int)(double.Parse(line.Substring(6)) * 1000));
+                continue;
+            }
+            if (ended)
+                break;
+            if (await Script(line))
+                continue;
+            if (line == "@page")
+            {
+                Note("   page: " + (ready ? await browser.CoreWebView2.ExecuteScriptAsync("tasks.map(t => t.goal + ' | ' + (t.answer || '') + ' | ' + t.outcome + ' | ' + t.events.length + ' events | ' + (t.ended - t.started) + ' ms')") : "not open"));
+                continue;
+            }
+            if (line == "@asks")
+            {
+                asks = true;
+                continue;
+            }
+            if (line.StartsWith("@press "))
+            {
+                Note(">> " + line);
+                var words = line.Substring(7).Split(new[] { ' ' }, 2);
+                Pressed(words[0], words.Length > 1 ? words[1] : null);
+                Note("   " + (small ? "bar " + (bar.Visible ? "visible" : "HIDDEN") : "window " + (ui.IsVisible ? "visible" : "in the tray")));
+                continue;
+            }
+            if (line == "@hands")
+            {
+                hands = true;
+                continue;
+            }
+            if (line.StartsWith("@hear "))
+            {
+                if (stage == null)
+                {
+                    stage = new Stage();
+                    UpdateEar();
+                    await Whisper.Warm();
+                    await Task.Delay(1500);
+                }
+                var parts = line.Substring(6).Split('|').SelectMany(p => new object[] { p.Trim(), 1.3 }).ToArray();
+                var pcm = await Task.Run(() => Checks.Voiced("Microsoft David Desktop", parts.Take(parts.Length - 1).ToArray()));
+                Note(">> " + line.Substring(6));
+                stage.Say(pcm);
+                while (!stage.Silent)
+                    await Task.Delay(50);
+                Note("<< end of the sentence");
                 continue;
             }
             n++;
@@ -1709,7 +2158,12 @@ partial class Aster
     {
         if (job != null)
             Stop();
-        ui.Hide();
+        // An open settings page would keep the wake word and F9 off.
+        if (config)
+            Receive(new Command { action = "cancelSettings" });
+        fromTray = small = behind = false;
+        bar.Hide();
+        Conceal();
         if (!prefs.trayHint)
         {
             prefs.trayHint = true;

@@ -14,12 +14,29 @@ static class Local
     public static string Folder { get; private set; }
     static Local()
     {
-        Folder = ModelFolder();
+        var plan = SetupPlan.Load(Path.Combine(Root, "setup.json"));
+        Use(ModelFolder(), plan != null && plan.started);
     }
-    // Takes effect at the next load, so close the server first.
-    public static void UseFolder(string path)
+    // The model in use. It only changes here, so that a finished download does not swap it under a running task.
+    public static VisionModel Current { get; private set; }
+    // True while the model of an earlier version is in use.
+    public static bool Outdated
+    {
+        get {
+            return Current == Catalog.Old;
+        }
+    }
+    // Takes effect at the next load, so close the server first. "unfinished" means that setup has not started the new
+    // model yet, so an old one is still preferred.
+    public static void Use(string path, bool unfinished = false)
     {
         Folder = path;
+        Current = Choose(path, unfinished);
+    }
+    internal static VisionModel Choose(string folder, bool unfinished, Func<string, long> length = null)
+    {
+        bool old = HasModel(length, folder, Catalog.Old);
+        return old && (unfinished || !HasModel(length, folder)) ? Catalog.Old : Catalog.Model;
     }
     // ASTER_PORT lets a development copy run its own model server next to an installed one.
     public static readonly int Port = OwnPort();
@@ -32,7 +49,7 @@ static class Local
     public static string Model
     {
         get {
-            return Catalog.Model.id;
+            return Current.id;
         }
     }
     public static readonly string Secret = Guid.NewGuid().ToString("N");
@@ -60,7 +77,7 @@ static class Local
     public static bool Installed
     {
         get {
-            return File.Exists(Path.Combine(Folder, "llama-server.exe")) && HasModel();
+            return File.Exists(Path.Combine(Folder, "llama-server.exe")) && HasModel(null, null, Current);
         }
     }
     static long Length(string path)
@@ -68,16 +85,24 @@ static class Local
         var f = new FileInfo(path);
         return f.Exists ? f.Length : -1;
     }
-    public static bool HasModel(Func<string, long> length = null, string folder = null)
+    public static bool HasModel(Func<string, long> length = null, string folder = null, VisionModel model = null)
     {
         length = length ?? Length;
-        return new[] { Catalog.Model.model, Catalog.Model.vision }.All(p => length(Path.Combine(folder ?? Folder, p.file)) == p.size);
+        return (model ?? Catalog.Model).Files.All(p => length(Path.Combine(folder ?? Folder, p.file)) == p.size);
     }
     public static bool Running
     {
         get {
             var s = server;
             return s != null && !s.HasExited;
+        }
+    }
+    // The model is loaded and can answer now.
+    public static bool Ready
+    {
+        get {
+            var l = loading;
+            return Running && l != null && l.Status == TaskStatus.RanToCompletion;
         }
     }
     public static string Status
@@ -114,7 +139,7 @@ static class Local
         Task t;
         lock (gate)
         {
-            if (loading == null || loading.IsFaulted || loading.IsCanceled || !Running)
+            if (loading == null || loading.IsFaulted || loading.IsCanceled || (loading.IsCompleted && !Running))
                 loading = Start();
             t = loading;
         }
@@ -136,15 +161,79 @@ static class Local
         await Load(CancellationToken.None);
         await Planner.Prime();
     }
+    // How many expert layers of the running model are in RAM.
+    public static int Layers { get; private set; }
+    // The split for a second try after the card's memory ran out, or -1 when everything possible is in RAM already.
+    internal static int More(int layers, VisionModel model)
+    {
+        return layers >= Hardware.AllLayers || model.card.Length == 1 ? -1 : Math.Min(Hardware.AllLayers, layers + 12);
+    }
+    internal static string Arguments(string folder, int layers, VisionModel model = null)
+    {
+        model = model ?? Current;
+        return "-m \"" + Path.Combine(folder, model.parts[0].file) + "\" --mmproj \"" + Path.Combine(folder, model.vision.file) + "\" --host 127.0.0.1 --port " + Port +
+               " -a " + model.id + " -np " + model.lanes + (model.lanes > 1 ? " -kvu" : "") + " -t " + Math.Max(2, Math.Min(8, Environment.ProcessorCount / 2)) + " " + model.args + (layers > 0 ? " -ncmoe " + layers : "") + " --no-webui --sleep-idle-seconds " +
+               Math.Max(60, IdleMinutes * 60) + " --api-key " + Secret;
+    }
+    // The engine ended while it was loading.
+    sealed class StoppedException : Exception
+    {
+        public readonly bool full;
+        public StoppedException(bool full) : base(full ? "The graphics card has too little free memory. Close other programs that use it, then try again."
+                                                       : "The engine stopped while it was loading the model. Details are in the log.")
+        {
+            this.full = full;
+        }
+    }
+    // A line of the engine's log that means that the card's memory did not suffice.
+    internal static bool Full(string line)
+    {
+        return line.Contains("out of memory") || line.Contains("allocat");
+    }
+    static volatile bool full;
     static async Task Start()
     {
-        var watch = Stopwatch.StartNew();
-        if (!Running)
+        var p = server;
+        if (Running)
         {
-            var args = "-m \"" + Path.Combine(Folder, "vision.gguf") + "\" --mmproj \"" + Path.Combine(Folder, "mmproj.gguf") + "\" --host 127.0.0.1 --port " + Port + " -a " + Model +
-                       " -ngl 99 -c 8192 -np 1 --reasoning off --no-webui --sleep-idle-seconds " +
-                       Math.Max(60, IdleMinutes * 60) + " --api-key " + Secret;
-            var p = Process.Start(new ProcessStartInfo(Path.Combine(Folder, "llama-server.exe"), args) {
+            await Answering(p);
+            return;
+        }
+        int free = await Task.Run(() => Hardware.FreeCard()), layers = Hardware.Layers(Hardware.Left(free, Whisper.Available && !Whisper.Loaded), Current);
+        Diag.Write("Model", (free < 0 ? "Free card memory unknown" : free + " MB of card memory free") + ", " + layers + " layers in RAM");
+        while (true)
+        {
+            var next = Launch(p, layers);
+            if (next == null)
+                throw new OperationCanceledException();
+            p = next;
+            try
+            {
+                await Answering(p);
+                return;
+            }
+            catch (StoppedException e)
+            {
+                // Another program may have taken the memory in the meantime.
+                int more = e.full ? More(layers, Current) : -1;
+                if (more < 0)
+                    throw;
+                Diag.Write("Model", "Stopped while loading, trying " + more + " layers in RAM");
+                layers = more;
+            }
+        }
+    }
+    // Null when Aster closed the engine in the meantime.
+    static Process Launch(Process before, int layers)
+    {
+        lock (gate)
+        {
+            if (server != before)
+                return null;
+            Layers = layers;
+            full = false;
+            Planner.Forget();
+            var p = Process.Start(new ProcessStartInfo(Path.Combine(Folder, "llama-server.exe"), Arguments(Folder, layers)) {
                 CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Folder,
                 RedirectStandardOutput = true, RedirectStandardError = true
             });
@@ -152,30 +241,44 @@ static class Local
             p.OutputDataReceived += (o, e) => {};
             p.ErrorDataReceived += (o, e) =>
             {
-                if (e.Data != null && (e.Data.Contains("error") || e.Data.Contains("failed") ||
-                                       e.Data.Contains("sleep") || e.Data.Contains("out of memory")))
+                if (e.Data == null)
+                    return;
+                if ((e.Data.Contains("error") || e.Data.Contains("failed")) && Full(e.Data))
+                    full = true;
+                if (e.Data.Contains("error") || e.Data.Contains("failed") || e.Data.Contains("sleep") || e.Data.Contains("out of memory"))
                     Diag.Write("Model", e.Data.Length > 300 ? e.Data.Substring(0, 300) : e.Data);
             };
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
             server = p;
             Diag.Write("Model", "Starting " + Model + ", idle sleep " + IdleMinutes + " min");
+            return p;
         }
+    }
+    static async Task Answering(Process p)
+    {
+        var watch = Stopwatch.StartNew();
         using (var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }))
         {
             client.DefaultRequestHeaders.Authorization =
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Secret);
             client.Timeout = TimeSpan.FromSeconds(10);
-            for (int n = 0; n < 360; n++)
+            // Loading takes longer on a slow drive, and when most of the model goes to RAM.
+            while (watch.Elapsed < TimeSpan.FromMinutes(5))
             {
-                if (server.HasExited)
-                    throw new Exception("Local server stopped. Check free GPU memory and port " + Port + ".");
+                if (server != p)
+                    throw new OperationCanceledException();
+                if (p.HasExited)
+                {
+                    // Wait for the last lines of its log.
+                    p.WaitForExit();
+                    throw new StoppedException(full);
+                }
                 try
                 {
                     using (var r = await client.GetAsync("http://127.0.0.1:" + Port + "/v1/models"))
                     {
-                        if (r.IsSuccessStatusCode && (await r.Content.ReadAsStringAsync()).Contains(Model) &&
-                            !server.HasExited)
+                        if (r.IsSuccessStatusCode && (await r.Content.ReadAsStringAsync()).Contains(Model) && !p.HasExited)
                         {
                             Diag.Write("Model", "Ready in " + watch.ElapsedMilliseconds + " ms");
                             return;
@@ -208,6 +311,7 @@ static class Local
             catch
             {
             }
+            server = null;
             loading = null;
         }
     }

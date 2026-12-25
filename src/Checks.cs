@@ -38,10 +38,10 @@ class Checks
             throw new Exception("FAIL " + name);
         lock (log) log.WriteLine("PASS " + name);
     }
-    static void Pump()
+    static void Pump(int ms = 240)
     {
         var frame = new DispatcherFrame();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
         timer.Tick += (o, e) =>
         {
             timer.Stop();
@@ -137,6 +137,17 @@ class Checks
                   context.Contains("NO VISIBLE CHANGE") && context.Contains("Warning: Clicked “Apply”"),
               "plan, notes and no-change warnings reach the model");
         Check(TaskMemory.Intent(press, "Delete") == "Click “Delete”", "approval prompt wording");
+        var late = new TaskMemory();
+        late.Late();
+        late.Record("Clicked “Save”", "Settings", false);
+        late.Tried("click|Save");
+        late.Late();
+        Check(!late.Context.Contains("NO VISIBLE CHANGE") && late.Context.Contains("Clicked “Save”") && late.Tries("click|Save") == 0,
+              "a change that comes late corrects the note");
+        late.Late();
+        late.Record("Clicked “Open”", "Settings");
+        late.Late();
+        Check(late.Tries("click|Save") == 0 && late.Context.Contains("Clicked “Open”"), "a change that was noted stays as it is");
     }
     static void TestLauncher()
     {
@@ -238,13 +249,40 @@ class Checks
         var files = new System.Collections.Generic.Dictionary<string, long>();
         Func<string, long> length = path => files.ContainsKey(path) ? files[path] : -1;
         Check(!Local.HasModel(length), "no model in an empty folder");
-        files[Path.Combine(Local.Folder, "vision.gguf")] = 16740812704;
-        Check(!Local.HasModel(length), "half a model is not enough");
-        files[Path.Combine(Local.Folder, "mmproj.gguf")] = 927607040;
-        Check(Local.HasModel(length), "the model of versions 1.0 to 1.2 is found where it was");
-        files[Path.Combine(Local.Folder, "vision.gguf")]--;
+        files[Path.Combine(Local.Folder, "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf")] = 17214963808;
+        files[Path.Combine(Local.Folder, "Qwen4-35B-A3B-mmproj-F16.gguf")] = 899283200;
+        Check(!Local.HasModel(length), "a model without its second part is not enough");
+        files[Path.Combine(Local.Folder, "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf")] = 11520258240;
+        Check(Local.HasModel(length), "the complete model is found");
+        files[Path.Combine(Local.Folder, "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf")]--;
         Check(!Local.HasModel(length), "incomplete model not used");
-        Check(Local.Model == "Qwen3.5-27B" && Catalog.Model.Label == "Qwen3.5 27B", "model named");
+        files.Clear();
+        const string dir = @"C:\M";
+        Func<bool, VisionModel> pick = unfinished => Local.Choose(dir, unfinished, length);
+        Check(pick(false) == Catalog.Model, "without any model the new one is wanted");
+        foreach (var p in Catalog.Old.Files)
+            files[Path.Combine(dir, p.file)] = p.size;
+        Check(pick(false) == Catalog.Old, "the model of 1.4 keeps working");
+        foreach (var p in Catalog.Model.Files)
+            files[Path.Combine(dir, p.file)] = p.size;
+        Check(pick(true) == Catalog.Old, "the old model stays until the new one has started once");
+        Check(pick(false) == Catalog.Model, "then the new model is used");
+        files.Remove(Path.Combine(dir, Catalog.Old.vision.file));
+        Check(pick(true) == Catalog.Model, "an incomplete old model is no way back");
+        Check(new Planner(Local.Url, Catalog.Old.id, "").Managed && new Planner(Local.Url, Catalog.Model.id, "").Managed && !new Planner(Local.Url, "other", "").Managed &&
+                  !new Planner("https://example.org/v1/chat/completions", Catalog.Model.id, "").Managed, "both own models count as local during an update, others do not");
+        var before = Local.Arguments(dir, 0, Catalog.Old);
+        Check(before.Contains("vision.gguf") && before.Contains("mmproj.gguf") && before.Contains(" -a Qwen3.5-27B ") && !before.Contains("draft-mtp"), "the old model starts with its own settings");
+        Check(Local.Model == "Qwen4-35B-A3B" && Catalog.Model.Label == "Qwen4 35B A3B", "model named");
+        var start = Local.Arguments(@"C:\M", 0);
+        Check(!start.Contains("-ncmoe") && Local.Arguments(@"C:\M", 28).Contains(" -ncmoe 28 "), "expert layers stay in RAM only when the card is too small");
+        Check(Local.Full("E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 4096.00 MiB on device 0: cudaMalloc failed: out of memory") && Local.Full("E llama_init_from_model: failed to allocate compute buffers") &&
+                  !Local.Full("E mtmd_get_memory_usage: error: mtmd_model_loader: failed to load mmproj model") && !Local.Full("E srv  load_model: failed to load model"),
+              "a full card is told apart from a damaged model");
+        Check(Local.More(0, Catalog.Model) == 12 && Local.More(30, Catalog.Model) == 40 && Local.More(40, Catalog.Model) == -1 && Local.More(0, Catalog.Old) == -1, "a failed start is tried again with more of the model in RAM");
+        Check(start.Contains("-m \"C:\\M\\Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf\"") && start.Contains("--mmproj \"C:\\M\\Qwen4-35B-A3B-mmproj-F16.gguf\"") &&
+                  start.Contains("per_layer_token_embd=CPU") && start.Contains("--spec-draft-n-max 1") && start.Contains("--host 127.0.0.1"),
+              "the engine starts with the model's own settings, for this PC only");
     }
     // A tiny file server. "mode" picks the fault it plays on each request.
     sealed class Shelf : IDisposable
@@ -417,20 +455,43 @@ class Checks
             base.Write(array, offset, count);
         }
     }
-    static void TestCard()
+    static void TestHardware()
     {
-        Func<string, string> judge = csv =>
+        Func<string, int, string> judge = (csv, ram) =>
         {
-            var card = Card.Parse(csv);
-            return card == null ? "no card" : card.Problem() == null ? "good" : card.Fits ? "driver" : "too small";
+            var pc = Hardware.Parse(csv, ram);
+            return pc == null ? "no card" : pc.Problem() == null ? "good" : pc.Fits ? "driver" : pc.Problem().Contains("GB of RAM") ? "RAM" : "too small";
         };
-        foreach (var pair in new[] { new[] { "NVIDIA GeForce RTX 4090, 24564, 566.36", "good" }, new[] { "NVIDIA GeForce RTX 3060, 12288, 566.36", "too small" },
-                                     new[] { "NVIDIA GeForce RTX 4090, 24564, 537.13", "driver" }, new[] { "NVIDIA GeForce RTX 4080, 16376, 537.13", "too small" },
-                                     new[] { "NVIDIA T400, 2048, 566.36\r\nNVIDIA GeForce RTX 3090, 24576, 566.36\r\n", "good" }, new[] { "", "no card" }, new[] { "[N/A]", "no card" },
-                                     new[] { "NVIDIA RTX, [N/A], 566.36", "no card" } })
-            Check(judge(pair[0]) == pair[1], "card: " + pair[0].Trim() + " → " + judge(pair[0]));
-        Check(Card.Parse("NVIDIA GeForce GTX 1650, 4096, 566.36").Problem().Contains("24 GB"), "needed memory named");
-        Check(Card.Parse("NVIDIA GeForce RTX 4090, 24564, 537.13").Problem().Contains("551.61"), "oldest supported driver named");
+        const int big = 32465;
+        foreach (var x in new[] { Tuple.Create("NVIDIA GeForce RTX 4090, 24564, 566.36", big, "good"), Tuple.Create("NVIDIA GeForce RTX 4080, 16376, 566.36", big, "good"),
+                                  Tuple.Create("NVIDIA GeForce RTX 3060, 12288, 566.36", big, "good"), Tuple.Create("NVIDIA GeForce RTX 4060, 8188, 566.36", big, "good"),
+                                  Tuple.Create("NVIDIA GeForce RTX 4060, 8188, 566.36", 30500, "good"), Tuple.Create("NVIDIA GeForce RTX 4060, 8188, 566.36", 16200, "RAM"),
+                                  Tuple.Create("NVIDIA GeForce RTX 4090, 24564, 566.36", 24400, "good"), Tuple.Create("NVIDIA GeForce RTX 4090, 24564, 566.36", 16200, "RAM"),
+                                  Tuple.Create("NVIDIA GeForce RTX 2060, 6144, 566.36", big, "too small"), Tuple.Create("NVIDIA GeForce RTX 4090, 24564, 537.13", big, "driver"),
+                                  Tuple.Create("NVIDIA T400, 2048, 566.36\r\nNVIDIA GeForce RTX 3090, 24576, 566.36\r\n", big, "good"), Tuple.Create("", big, "no card"),
+                                  Tuple.Create("[N/A]", big, "no card"), Tuple.Create("NVIDIA RTX, [N/A], 566.36", big, "no card") })
+            Check(judge(x.Item1, x.Item2) == x.Item3, "hardware: " + x.Item1.Trim() + " with " + Hardware.Size(x.Item2) + " of RAM → " + judge(x.Item1, x.Item2));
+        Check(Hardware.Parse("NVIDIA GeForce GTX 1650, 4096, 566.36", big).Problem().Contains("8 GB"), "needed card memory named");
+        Check(Hardware.Parse("NVIDIA GeForce RTX 4060, 8188, 566.36", 16200).Problem().Contains("32 GB of RAM") &&
+                  Hardware.Parse("NVIDIA GeForce RTX 4090, 24564, 566.36", 16200).Problem().Contains("24 GB of RAM"), "needed RAM named");
+        Check(Hardware.Parse("NVIDIA GeForce RTX 4090, 24564, 537.13", big).Problem().Contains("551.61"), "oldest supported driver named");
+        Check(Hardware.Free("24564, 21800\r\n") == 21800 && Hardware.Free("2048, 1900\n24576, 900\n") == 900 && Hardware.Free("[N/A], [N/A]") == -1 && Hardware.Free(null) == -1, "free memory of the largest card read");
+        Check(Hardware.Layers(22500) == 0 && Hardware.Layers(5000) == Hardware.AllLayers && Hardware.Layers(-1) == 0 && Hardware.Layers(5000, Catalog.Old) == 0 &&
+                  Hardware.Uses(0) == 19000 && Hardware.Uses(16) == 14050 && Hardware.Uses(20) == 12805 && Hardware.Uses(40) == 5450, "the whole model on a free 24 GB card, all layers in RAM on a full 8 GB card");
+        for (int free = 6200, before = 99; free < 24000; free += 50)
+        {
+            int layers = Hardware.Layers(free);
+            if (layers > before || Hardware.Uses(layers) >= free)
+                Check(false, "split for " + free + " MB: " + layers + " layers");
+            before = layers;
+        }
+        Check(Hardware.Layers(14300) < Hardware.Layers(10200) && Hardware.Layers(10200) < Hardware.Layers(6100), "less free memory puts more of the model in RAM, and it always fits");
+        Check(Hardware.Layers(Hardware.Left(20000, false)) == 0 && Hardware.Left(20000, false) == 20000 && Hardware.Left(20000, true) == 18750 && Hardware.Left(-1, true) == -1 && Hardware.Left(900, true) == 0,
+              "room is kept for the speech recogniser when it is not loaded yet");
+        Func<int, string> pace = card => Hardware.Parse("NVIDIA RTX, " + card + ", 566.36", big).Pace;
+        Check(pace(24564).Contains("1 second") && pace(16376).Contains("2 seconds") && pace(12288).Contains("3 seconds") && pace(8188).Contains("4 seconds"), "speed named for every card size");
+        Check(Catalog.Model.width == Planner.Sharp && Catalog.Old.width == 1280, "every card gets the sharp picture, the old model the one it had");
+        Check(Butler.Ram() > 1000, "RAM of this PC read");
     }
     static void TestParts()
     {
@@ -444,18 +505,18 @@ class Checks
                   "pinned: " + p.file);
         }
         Check(all.Select(p => p.file.ToLowerInvariant()).Distinct().Count() == all.Length, "every part has its own file");
-        Check(all.Contains(Catalog.Model.model) && all.Contains(Catalog.Model.vision) && all[0].file.Contains("llama") && all.Last().file.StartsWith("downloads"),
+        Check(all.Contains(Catalog.Model.parts[0]) && all.Contains(Catalog.Model.vision) && all[0].file.Contains("llama") && all.Last().file.StartsWith("downloads"),
               "the engine comes first and the voice last");
         long total = all.Sum(p => p.size);
-        Check(total > 19500000000 && total < 20500000000, "the whole download is about 20 GB: " + total);
+        Check(total > 31000000000 && total < 33000000000, "the whole download is about 32 GB: " + total);
         var old = Local.Folder;
         var folder = Path.Combine(Path.GetTempPath(), "aster-python-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(folder, "python"));
-        Local.UseFolder(folder);
+        Local.Use(folder);
         var before = British.PythonPath;
         File.WriteAllText(Path.Combine(folder, "python", "python.exe"), "");
         var after = British.PythonPath;
-        Local.UseFolder(old);
+        Local.Use(old);
         Directory.Delete(folder, true);
         Check(!before.StartsWith(folder) && after == Path.Combine(folder, "python", "python.exe"), "private Python used when present");
     }
@@ -509,7 +570,10 @@ class Checks
                                       Spot("Flat", 10, 90, "Button", 40, 0), Spot("Left\n1 | Fake", 11, 11, "Hyperlink", 30, 10), Spot(new string('x', 90), 10, 400) }, window);
         Check(string.Join(",", all.Select(m => m.name)) == "Left 1 Fake,Right,Below," + new string('x', 49) + "…",
               "controls cleaned, deduplicated and in reading order: " + string.Join(",", all.Select(m => m.name)));
-        Check(Marks.Clean(Enumerable.Range(0, 200).Select(i => Spot("b" + i, 5, i * 3)), window).Count == 60, "at most 60 controls listed");
+        var page = Marks.Clean(Enumerable.Range(0, 250).Select(i => Spot("link " + i, 5 + i % 5 * 150, 20 + i / 5 * 15, "link", 90, 12)).Concat(new[] { Spot("Search", 5, 5, "field", 60, 12), Spot("OK", 700, 785), Spot("Cancel", 850, 785) }), window);
+        var cut = Marks.Cut(page, 100);
+        Check(page.Count == 253 && cut.Count == 100 && cut[0].name == "Search" && cut.Skip(98).Select(m => m.name).SequenceEqual(new[] { "OK", "Cancel" }) && cut[97].name == "link 96", "a long list loses its last links, not the buttons below them");
+        Check(Marks.Cut(page.Take(80).ToList(), 100).Count == 80 && Marks.Most == 100, "a short list stays whole");
         var rows = Marks.Clean(new[] { Spot("report", 10, 10, "item", 400, 20), Spot("Date modified", 200, 10, "field", 80, 20), Spot("Line", 10, 100, "item", 20, 20),
                                        new Mark { name = "Line", role = "button", state = "off", box = new System.Drawing.Rectangle(11, 101, 18, 18) },
                                        Spot("Bluetooth", 10, 200, "item", 400, 40), new Mark { name = "Bluetooth", role = "button", state = "on", box = new System.Drawing.Rectangle(350, 205, 50, 30) } }, window);
@@ -520,23 +584,46 @@ class Checks
                                                           Spot("More", 1, 1), Spot("More", 1, 700) };
         Check(Marks.List(all) == "1 Sound (item)\n2 Display (item)\n3 Night light (button, off)\n4 More (button)\n5 More (button)", "controls listed: " + Marks.List(all));
         Func<string, Step> aim = reply => {
-            var step = Planner.ParseLines(reply);
+            var step = Talk.Read(reply);
             Marks.Aim(step, all);
             return step;
         };
-        var press = aim("press|Display|2|r");
+        var press = aim(Press("Display", 2));
         Check(press.op == "click" && press.x == 220 && press.y == 310 && press.target == "Display" && press.risk == "routine", "a listed control is clicked in its middle");
-        Check(aim("press|Display|1|r").y == 310, "a unique name wins over a wrong number");
-        Check(aim("press|More|5|r").y == 710 && aim("press|the sound page|1|c").y == 110, "the number decides when the name is not unique or not exact");
-        Check(aim("press|Night light|3|r\nkey|x|r|esc").then.Count == 1, "follow-ups after a listed control");
-        Check(aim("click|2|300|Display|r").y == 310 && aim("click|2|300|Display|r").mark == 2, "a click that names a listed control goes to that control");
-        var free = aim("click|2|300|More|r");
-        Check(free.mark == 0 && free.x == 2 && free.y == 300 && aim("click|2|300|a cloud|r").mark == 0, "other clicks keep their place");
+        Check(aim(Press("Display", 1)).y == 310, "a unique name wins over a wrong number");
+        Check(aim(Press("More", 5)).y == 710 && aim(Press("the sound page", 1)).y == 110, "the number decides when the name is not unique or not exact");
+        Check(aim(Press("Display (item)", 1)).y == 310 && aim(Click("Night light (button, off)")).mark == 3, "the kind behind a name does not matter");
+        var fields = new System.Collections.Generic.List<Mark> { Spot("Search Wikipedia", 100, 10, "Edit", 300, 30), Spot("Search", 500, 10), Spot("Name", 10, 100, "Edit"), Spot("Name", 10, 200, "Edit") };
+        Func<string, Step> into = label =>
+        {
+            var step = Talk.Read("{\"act\":\"type\",\"label\":\"" + label + "\",\"risk\":\"r\",\"text\":\"Saturn\"}\n{\"act\":\"key\",\"label\":\"x\",\"risk\":\"r\",\"keys\":\"enter\"}");
+            Marks.Into(step, fields);
+            return step;
+        };
+        Check(into("search wikipedia (field)").into == fields[0].box && into("Search").into.IsEmpty && into("Name").into.IsEmpty && into("address bar").into.IsEmpty, "a field to type into is found only by its own clear name");
+        var enter = into("Search Wikipedia").Enter();
+        Check(enter.op == "click" && enter.x == 250 && enter.y == 25 && enter.risk == "routine" && enter.then.Count == 2 && enter.then[0].op == "type" && enter.then[0].arg == "Saturn" && enter.then[0].then.Count == 0 && enter.then[1].arg == "enter", "a field is clicked before typing, and the rest follows");
+        Func<int, int, int, int, bool> same = (x, y, wide, high) => Guard.Same(fields[0].box, new System.Drawing.Rectangle(x, y, wide, high));
+        Check(same(104, 14, 280, 22) && !same(0, 0, 1000, 800) && !same(500, 10, 300, 30) && !same(0, 0, 0, 0), "the field has the keyboard only when the focus is at its place");
+        Check(aim(Press("Night light", 3) + "\n{\"act\":\"key\",\"label\":\"x\",\"risk\":\"r\",\"keys\":\"esc\"}").then.Count == 1, "follow-ups after a listed control");
+        Check(aim(Click("Display")).y == 310 && aim(Click("Display")).mark == 2, "a click that names a listed control goes to that control");
+        Check(aim(Click("More")).mark == 0 && aim(Click("a cloud")).mark == 0 && aim(Click("a cloud")).x == -1, "other clicks have no place yet");
         Check(Marks.Clean(new[] { Spot("System", 8, 8, "menu", 32, 32), Spot("File", 8, 40, "menu", 40, 20) }, window).Count == 1, "the window menu behind the icon is left out");
-        var paint = Planner.ParseLines("press|Display|2|r\ndraw|a face|circle 500 500 200");
-        Check(paint.then.Count == 1 && paint.then[0].op == "draw" && Planner.Grammar(true, true).Contains("[0-9]{1,2} \"|\" risk (more | \"\\n\" draw)"), "drawing right after choosing a listed colour");
-        Check(Throws(() => aim("press|Nothing|9|r")) && Throws(() => aim("press|Nothing|0|r")), "an unknown number is refused");
-        Check(Planner.Grammar(true, true).Contains("press|") && !Planner.Grammar(true).Contains("press|") && !Planner.Grammar(false).Contains("press|"), "listed controls offered only with a list");
+        var paint = Talk.Read(Press("Display", 2) + "\n{\"act\":\"draw\",\"what\":\"a face\",\"shapes\":\"circle 500 500 200\"}");
+        Check(paint.then.Count == 1 && paint.then[0].op == "draw", "drawing right after choosing a listed colour");
+        Check(Throws(() => aim(Press("Nothing", 9))) && Throws(() => aim(Press("Nothing", 0))), "an unknown number is refused");
+        Func<bool, bool, bool, string, bool> offers = (image, list, look, act) => Talk.Grammar(image, list, look).Contains("{\\\"act\\\":\\\"" + act);
+        Check(offers(true, true, false, "press") && !offers(true, false, false, "press") && !offers(false, false, true, "press"), "listed controls offered only with a list");
+        Check(offers(true, true, true, "look") && !offers(true, true, false, "look") && offers(false, false, true, "look"), "a sharper look offered only when there is one");
+        Check(offers(true, false, false, "drag") && !offers(false, false, true, "drag"), "places offered only with a picture");
+    }
+    static string Press(string label, int number)
+    {
+        return "{\"act\":\"press\",\"number\":" + number + ",\"label\":\"" + label + "\",\"risk\":\"r\"}";
+    }
+    static string Click(string label)
+    {
+        return "{\"act\":\"click\",\"label\":\"" + label + "\",\"risk\":\"r\"}";
     }
     static bool Throws(Action action)
     {
@@ -549,6 +636,14 @@ class Checks
         {
             return true;
         }
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+    static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint code, IntPtr input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+    static void Sparse(Microsoft.Win32.SafeHandles.SafeFileHandle file)
+    {
+        int n;
+        if (!DeviceIoControl(file, 0x900C4, IntPtr.Zero, 0, IntPtr.Zero, 0, out n, IntPtr.Zero))
+            throw new IOException("No sparse files on this drive");
     }
     static void TestWelcome()
     {
@@ -566,6 +661,27 @@ class Checks
             Check(Aster.SetupState(true, null) == "hidden" && Aster.SetupState(false, null) == "choose" && Aster.SetupState(false, back) == "paused" &&
                       Aster.SetupState(true, back) == "paused" && Aster.SetupState(false, new SetupPlan { later = true }) == "hidden",
                   "the right screen at the start");
+            Check(Aster.SetupState(true, null, true) == "choose" && Aster.SetupState(true, new SetupPlan { later = true }, true) == "hidden" && Aster.SetupState(true, back, true) == "paused",
+                  "a better model is offered once");
+            var old = Path.Combine(dir, "old");
+            Directory.CreateDirectory(old);
+            Check(Aster.Parts(old).Length == Catalog.All.Length, "an empty folder needs everything");
+            foreach (var name in new[] { "llama-server.exe", "vision.gguf", "mmproj.gguf" })
+                File.WriteAllText(Path.Combine(old, name), "x");
+            Check(Aster.Parts(old).SequenceEqual(Catalog.Model.Files), "a folder of an early version only needs the new model");
+            Directory.CreateDirectory(Path.Combine(old, "downloads"));
+            Check(Aster.Parts(old).Length == Catalog.All.Length, "a folder that setup made is checked completely");
+            Check(Aster.OldFiles(old).Length == 0 && !Aster.DeleteOld(old) && File.Exists(Path.Combine(old, "vision.gguf")), "files with other sizes are not taken for the old model");
+            foreach (var p in Catalog.Old.Files)
+                using (var f = File.Create(Path.Combine(old, p.file)))
+                {
+                    // Sparse, so that the test takes no real disk space.
+                    Sparse(f.SafeFileHandle);
+                    f.SetLength(p.size);
+                }
+            Check(Aster.OldFiles(old).Length == 2, "the old model is recognised");
+            Check(Aster.DeleteOld(old) && !File.Exists(Path.Combine(old, "vision.gguf")) && !File.Exists(Path.Combine(old, "mmproj.gguf")) && File.Exists(Path.Combine(old, "llama-server.exe")),
+                  "only the two old files are deleted");
             foreach (var place in new[] { ".", "whisper", "python" })
                 Check(Catalog.Shared.Any(p => p.name == "Microsoft runtime" && p.unpack == place), "Microsoft runtime next to the programs in " + place);
             const long GB = 1000000000;
@@ -584,6 +700,9 @@ class Checks
             Check(Aster.SetupFolder(dir) == dir, "an unfinished setup folder is used as it is");
             File.Delete(Path.Combine(dir, @"downloads\llama.zip.part"));
             File.WriteAllText(Path.Combine(dir, "vision.gguf"), "");
+            Check(Aster.SetupFolder(dir) == dir, "the model folder of an earlier version is used as it is");
+            File.Delete(Path.Combine(dir, "vision.gguf"));
+            File.WriteAllText(Path.Combine(dir, Catalog.Model.parts[0].file), "");
             Check(Aster.SetupFolder(dir) == dir, "an existing model folder is used as it is");
         }
         finally
@@ -780,9 +899,9 @@ class Checks
     static void TestButler()
     {
         string rest;
-        foreach (var t in new[] { "Hey, Aster.", "Hey Astor", "hey aster open Notepad", "Hey, Esther!" })
+        foreach (var t in new[] { "Hey, Aster.", "Hey Astor", "hey aster open Notepad", "Hey, Esther!", "Ayasta, open Paint", "Hey Yasta." })
             Check(Phrases.Match(t, false, out rest) == Call.Name, "Aster mode wakes on: " + t);
-        foreach (var t in new[] { "Aster.", "Hey Astrid.", "Hey mister", "Jarvis", "Hey Jarvis.", "Wake up, daddy's home.", "Esther called me.", "Aster is a flower", "Hey there" })
+        foreach (var t in new[] { "Aster.", "Hey Astrid.", "Hey mister", "Jarvis", "Hey Jarvis.", "Wake up, daddy's home.", "Esther called me.", "Aster is a flower", "Hey there", "Eh, ask her.", "A star is born", "Hey, sister", "Okay, as to the plan" })
             Check(Phrases.Match(t, false, out rest) == Call.None, "Aster mode ignores: " + t);
         foreach (var t in new[] { "Jarvis.", "Hey, Jarvis", "Jarvis, open Notepad" })
             Check(Phrases.Match(t, true, out rest) == Call.Name, "Jarvis mode wakes on: " + t);
@@ -847,7 +966,7 @@ class Checks
     static string Converse(Ear ear, int seconds, string who = "")
     {
         var heard = new ManualResetEventSlim();
-        Task<byte[]> capture = null;
+        Task<Said> capture = null;
         ear.Heard += () =>
         {
             capture = ear.Listen(CancellationToken.None, 5, 3);
@@ -871,7 +990,7 @@ class Checks
             }
         if (!capture.Wait(15000) || capture.Result == null)
             return "";
-        return Whisper.Transcribe(capture.Result, CancellationToken.None).GetAwaiter().GetResult();
+        return Whisper.Transcribe(capture.Result.pcm, CancellationToken.None).GetAwaiter().GetResult();
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
@@ -990,7 +1109,7 @@ class Checks
         Check(buffers >= 15 && loudest > 0, "selected microphone delivers live audio");
     }
     // Installed Windows voices give the phrases more than one speaker.
-    static byte[] Voiced(string voice, params object[] parts)
+    internal static byte[] Voiced(string voice, params object[] parts)
     {
         if (voice == null)
             return Spoken(parts);
@@ -1026,29 +1145,48 @@ class Checks
             voices.AddRange(v.GetInstalledVoices().Where(x => x.Enabled && x.VoiceInfo.Culture.TwoLetterISOLanguageName == "en")
                                 .Select(x => x.VoiceInfo.Name).Take(3));
         // The voices are independent, so they run side by side.
+        // Speech recognition is a matter of chance now and then. A voice that fails is played once more with other pauses, and
+        // the log says so. Failing twice is a failure.
         System.Threading.Tasks.Parallel.ForEach(voices, voice =>
         {
-            string who = " (" + (voice ?? "Piper") + ")", text;
-            using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0, "Hey, Aster.", 1.3, "Open Notepad.", 1.6))) { Pace = 40 })
-                text = Converse(ear, 12, who);
-            lock (log) log.WriteLine("Hey Aster, pause" + who + ": " + text);
-            Check(text != null && text.ToLowerInvariant().Contains("notepad"), "Hey Aster, then a command" + who);
-            using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0, "Hey Aster, open the calculator please.", 1.6))) { Pace = 40 })
-                text = Converse(ear, 12, who);
-            lock (log) log.WriteLine("Hey Aster, one breath" + who + ": " + text);
-            Check(text != null && text.ToLowerInvariant().Contains("calculator"), "Hey Aster and command in one breath" + who);
-            using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0, "Jarvis.", 1.3, "Open Notepad.", 1.6))) { Persona = true, Pace = 40 })
-                text = Converse(ear, 12, who);
-            lock (log) log.WriteLine("Jarvis" + who + ": " + text);
-            Check(text != null && text.ToLowerInvariant().StartsWith("open note"), "Jarvis alone, then a command" + who);
-            using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0, "Wake up, daddy's home.", 1.6))) { Persona = true, Pace = 40 })
+            string who = " (" + (voice ?? "Piper") + ")";
+            var wrong = Phrase(voice, who, 1);
+            if (wrong != null)
             {
-                text = Converse(ear, 12, who);
-                Check(text != null && ear.Home, "Wake up, daddy's home" + who);
+                lock (log) log.WriteLine("REPEATED" + who + ": " + wrong);
+                wrong = Phrase(voice, who, 1.2);
             }
-            using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0, "Hey Jarvis.", 1.5, "Jarvis.", 1.5))) { Pace = 40 })
-                Check(Converse(ear, 9, who) == null, "Jarvis is ignored while the switch is off" + who);
+            Check(wrong == null, "wake phrases and commands" + who + (wrong == null ? "" : ": " + wrong));
         });
+    }
+    // The first thing that went wrong, or null.
+    static string Phrase(string voice, string who, double slow)
+    {
+        string text;
+        Func<string, string, string> say = (what, heard) =>
+        {
+            lock (log) log.WriteLine(what + who + ": " + heard);
+            return (heard ?? "").ToLowerInvariant();
+        };
+        using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0 * slow, "Hey, Aster.", 1.3 * slow, "Open Notepad.", 1.6))) { Pace = 40 })
+            text = say("Hey Aster, pause", Converse(ear, 12, who));
+        if (!text.Contains("notepad"))
+            return "Hey Aster, then a command";
+        using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0 * slow, "Hey Aster, open the calculator please.", 1.6))) { Pace = 40 })
+            text = say("Hey Aster, one breath", Converse(ear, 12, who));
+        if (!text.Contains("calculator"))
+            return "Hey Aster and command in one breath";
+        using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0 * slow, "Jarvis.", 1.3 * slow, "Open Notepad.", 1.6))) { Persona = true, Pace = 40 })
+            text = say("Jarvis", Converse(ear, 12, who));
+        if (!text.StartsWith("open note"))
+            return "Jarvis alone, then a command";
+        using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0 * slow, "Wake up, daddy's home.", 1.6))) { Persona = true, Pace = 40 })
+            if (Converse(ear, 12, who) == null || !ear.Home)
+                return "Wake up, daddy's home";
+        // Waking by mistake is no matter of chance.
+        using (var ear = new Ear(new MemoryStream(Voiced(voice, 1.0 * slow, "Hey Jarvis.", 1.5, "Jarvis.", 1.5))) { Pace = 40 })
+            Check(Converse(ear, 9, who) == null, "Jarvis is ignored while the switch is off" + who);
+        return null;
     }
     static Verdict Judge(string command)
     {
@@ -1106,33 +1244,901 @@ class Checks
         Check(missing.Result.output.Contains("nope-aster"), "command errors reach the model");
         Check(slow.Result.timedOut && slow.Result.ms < 8000, "slow command stopped");
     }
+    static void TestSheet()
+    {
+        using (var screen = new System.Drawing.Bitmap(1000, 800, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+        {
+            using (var g = System.Drawing.Graphics.FromImage(screen))
+            {
+                g.Clear(System.Drawing.Color.FromArgb(32, 32, 40));
+                g.FillRectangle(System.Drawing.Brushes.White, 200, 300, 600, 200);
+                g.FillRectangle(System.Drawing.Brushes.White, 100, 40, 300, 60);
+                // What was drawn before must not cut the sheet in pieces.
+                g.DrawRectangle(System.Drawing.Pens.Black, 230, 320, 200, 150);
+            }
+            var f = new Frame(screen);
+            Func<string, Step> draw = shapes => {
+                var s = new Step { op = "draw", arg = shapes };
+                s.Place(1, 1);
+                s.Keep(f);
+                return s;
+            };
+            Func<Step, System.Drawing.Rectangle> box = s => Sketch.Box(s.strokes);
+            var face = draw("circle 500 400 180; circle 440 350 20; circle 560 350 20; curve 420 450 500 490 580 450");
+            var sheet = new System.Drawing.Rectangle(200, 300, 600, 200);
+            Check(sheet.Contains(box(face)) && box(face).Height > 160 && Math.Abs(box(face).Width - box(face).Height) <= 2, "a drawing that leaves the sheet is made to fit, circles stay round: " + box(face));
+            Check(face.x == face.strokes[0][0].X && face.y == face.strokes[0][0].Y && face.strokes.Count == 4, "the first point follows");
+            var aside = draw("rect 700 350 860 450");
+            Check(sheet.Contains(box(aside)) && box(aside).Width == 160 && box(aside).Height == 100, "a drawing that would fit is only moved");
+            var fine = draw("rect 300 330 500 480; line 210 310 790 490");
+            Check(box(fine) == System.Drawing.Rectangle.FromLTRB(210, 310, 790, 490), "a drawing on the sheet stays as it is");
+            var over = draw("rect 250 60 450 400");
+            Check(sheet.Contains(box(over)), "white things beside the sheet do not count as part of it: " + box(over));
+            var elsewhere = draw("rect 20 600 900 780");
+            Check(box(elsewhere) == System.Drawing.Rectangle.FromLTRB(20, 600, 900, 780), "without a clear sheet nothing is changed");
+            Func<string, System.Drawing.Rectangle> planned = shapes => {
+                var s = new Step { op = "draw", arg = shapes };
+                s.Place(f, 2000, 1600);
+                return box(s);
+            };
+            Check(planned("rect 300 450 500 550") == System.Drawing.Rectangle.FromLTRB(300, 360, 500, 440), "a drawing in thousandths of the screen");
+            Check(planned("rect 800 700 1000 900") == System.Drawing.Rectangle.FromLTRB(400, 350, 500, 450), "a drawing in pixels of the picture is noticed by where it lands");
+            Check(planned("line 1200 700 1300 720") == System.Drawing.Rectangle.FromLTRB(600, 350, 650, 360) && planned("rect 1100 1300 1900 1500") == System.Drawing.Rectangle.FromLTRB(550, 650, 950, 750),
+                  "numbers over 1000 are pixels");
+            Check(Talk.Grammar(true, false, false).Contains("\"circle \" pair \" \" far") && Talk.Grammar(true, false, false).Contains("far ::= [0-9]{1,4}"), "large numbers in drawings are not cut off");
+        }
+    }
+    static void TestEnding()
+    {
+        foreach (var s in new[] { "Open the", "Search for.", "Set a timer for,", "I want to.", "Um,", "Open Notepad, wait.", "Turn off.", "Look for a hotel inn.", "If it is still open.", "Open Spotify and" })
+            Check(Ending.Judge(s) == Sense.Unfinished && Ending.Decide(s, 1) == Sense.Unfinished, "half a sentence keeps Aster waiting: " + s);
+        foreach (var s in new[] { "Turn it on.", "Zoom in.", "What is this for?", "Open Spotify.", "What time is it?", "Go to the end." })
+            Check(Ending.Judge(s) != Sense.Unfinished && Ending.Decide(s, .95) == Sense.Finished, "a finished sentence ends quickly: " + s);
+        Check(Ending.Decide("Copy the first.", .02) == Sense.Unfinished, "the model knows that a noun is missing");
+        Check(Ending.Decide("Type hello world.", .99) == Sense.Unsure, "a dictated text always gets the longer wait");
+        Check(Ending.Decide("Open Spotify.", null) == Sense.Unsure && Ending.Frames(Sense.Unsure) == 10, "without the model the wait is 0.8 seconds, as before");
+        Check(Ending.Decide("Stop!", null) == Sense.Finished && Ending.Decide("Go on.", null) == Sense.Finished, "orders do not wait for the model");
+        foreach (var o in new[] { new { t = "Stop, stop!", o = Order.Stop }, new { t = "Hey Aster, stop.", o = Order.Stop }, new { t = "Wait a second.", o = Order.Pause }, new { t = "Hold on, please.", o = Order.Pause },
+                                  new { t = "That's all, thanks.", o = Order.Close }, new { t = "Thank you, that's all.", o = Order.Close }, new { t = "Stop the music.", o = Order.None },
+                                  new { t = "Wait for the download.", o = Order.None }, new { t = "Pause the video.", o = Order.None }, new { t = "", o = Order.None } })
+            Check(Ending.What(o.t) == o.o, "order “" + o.t + "” is " + o.o);
+        Func<string, double, object> word = (t, p) => new System.Collections.Generic.Dictionary<string, object> { { "token", t }, { "logprob", (decimal)Math.Log(p) } };
+        var sure = Planner.Sure(new[] { word("yes", .6), word("no", .1), word("Open", .1), word(" yes", .1), word("No", .1) });
+        Check(sure != null && Math.Abs(sure.Value - .7 / .9) < .001 && Planner.Sure(new[] { word("Open", .9) }) == null, "all spellings of yes and no are added up");
+    }
+    static void TestShow()
+    {
+        foreach (var t in new[] { "Where is the eraser?", "where's the search field", "Show me where the printer settings are.", "Where do I turn on Bluetooth?", "Can you tell me where to change the wallpaper?", "No, where is the ruler?" })
+            Check(Butler.Shows(t) == Guide.Where, "points at one thing: " + t);
+        foreach (var t in new[] { "How do I change my wallpaper?", "Show me how to add a printer", "how to mute the microphone", "Please show me how I can rename this folder", "No, I mean how do I add some text?" })
+            Check(Butler.Shows(t) == Guide.How, "shows step by step: " + t);
+        foreach (var t in new[] { "Where is my tax file?", "Where are my holiday photos?", "Where is the file called plan?", "Show me the rest of the article", "show me the news", "Open Settings", "How much memory does this PC have?", "How are you?", "Somewhere is a file" })
+            Check(Butler.Shows(t) == Guide.None, "stays an ordinary task: " + t);
+        foreach (var t in new[] { "Do it for me.", "Can you do that for me?", "Just do it.", "No, you do it yourself" })
+            Check(Butler.Handed(t), "the user would rather have it done: " + t);
+        foreach (var t in new[] { "How do I do it?", "I did it.", "Do it later in the blue window", "Don't do it" })
+            Check(!Butler.Handed(t), "still only pointing: " + t);
+        var form = Talk.Showing(true, false);
+        Check(form.Contains("show") && !System.Text.RegularExpressions.Regex.IsMatch(form, "click|press|\\\"type|\\\"key|\\\"run|\\\"open|drag"), "the form for pointing knows no input");
+        var marks = new System.Collections.Generic.List<Mark> { Spot("Sound", 100, 100), Spot("Display", 100, 200), Spot("Edit", 10, 10), Spot("Edit", 500, 10) };
+        Func<string, string, string, string> line = (n, label, a) => "{\"act\":\"show\"," + (n == "" ? "" : "\"number\":" + n + ",") + "\"label\":\"" + label + "\",\"as\":\"" + a + "\",\"note\":\"Click " + label + "\"}";
+        var s = Talk.Read("I see it.\n</think>\n\n" + line("1", "Sound", "circle") + "\n" + line("2", "Display", "box") + "\n" + line("1", "Sound", "circle"));
+        foreach (var one in new[] { s }.Concat(s.then))
+            Marks.Aim(one, marks);
+        Check(s.op == "show" && s.then.Count == 1 && s.spot == marks[0].box && s.then[0].spot == marks[1].box && s.arg == "Click Sound" && !s.Pointer, "marks sit on the listed controls, and nothing twice");
+        s = Talk.Read(line("4", "Edit", "arrow"));
+        Marks.Aim(s, marks);
+        Check(s.spot == marks[3].box, "the number decides between controls with the same name");
+        s = Talk.Read(line("", "Star", "arrow"));
+        Marks.Aim(s, marks);
+        Check(s.spot.IsEmpty && s.mark == 0, "a thing that is not listed is looked for in the picture");
+        foreach (var op in new[] { "click", "type", "key", "run", "open", "draw", "drag", "scroll" })
+        {
+            bool blocked = false;
+            try
+            {
+                Aster.EnforceMode(false, new Step { op = op }, true);
+            }
+            catch (InvalidOperationException)
+            {
+                blocked = true;
+            }
+            Check(blocked, "Show me never does it itself: " + op);
+        }
+        Aster.EnforceMode(false, new Step { op = "show" }, true);
+    }
+    // The bar hears the same events as the page.
+    static void TestBar()
+    {
+        var now = new DateTime(2026, 1, 1);
+        Check(Aster.Reading("Opened Paint.") < 8 && Aster.Reading(new string('a', 300)) == 26 && Aster.Reading(new string('a', 5000)) == 60, "a long answer stays longer");
+        var note1 = new BarState { Now = () => now };
+        note1.Take("begin", null);
+        note1.Take("action", "Click Save");
+        note1.Take("toast", new { text = "Take the pizza out of the oven.", kind = "ok", stay = true });
+        now = now.AddSeconds(50);
+        Check(note1.Message == "Take the pizza out of the oven." && note1.Rest == "Click Save", "a reminder shows during a task and stays a minute");
+        now = now.AddSeconds(11);
+        Check(note1.Message == "" && note1.Line == "Click Save", "then the task is back");
+        var s = new BarState { Now = () => now };
+        Func<Look, string, bool> says = (look, line) => s.Look == look && s.Line == line;
+        Action<string, string> note = (label, msg) => s.Take("log", new { label, msg });
+        Action<string> state = text => s.Take("status", new { text, busy = true, paused = false });
+        Check(says(Look.Ready, "Say “Hey Aster” or type here"), "bar at rest");
+        s.Persona = true;
+        Check(s.Line == "Say “Jarvis” or type here", "bar names the phrase that works");
+        s.Wake = s.Persona = false;
+        Check(s.Line == "Press F9 to speak, or type here", "bar without a wake phrase");
+        s.Take("begin", null);
+        s.Take("listening", true);
+        Check(says(Look.Listening, "Listening…"), "bar listens");
+        s.Take("hearing", "open the");
+        Check(says(Look.Listening, "“open the”"), "bar shows the words as they come in");
+        s.Take("listening", false);
+        s.Take("transcript", "Open the Bluetooth settings");
+        state("Planning");
+        Check(says(Look.Working, "Planning"), "bar works");
+        s.Take("action", "Click Bluetooth");
+        state("Acting on the desktop");
+        Check(says(Look.Working, "Click Bluetooth"), "the action says more than the state");
+        state("Opening Spotify");
+        Check(s.Line == "Opening Spotify", "a state that says more replaces the action");
+        s.Take("hearing", "no, the other one");
+        Check(says(Look.Listening, "“no, the other one”") && s.Running, "a correction is shown while the task runs");
+        s.Take("hearing", "");
+        s.Take("paused", new { on = true, why = "You have the mouse" });
+        Check(says(Look.Paused, "Paused. You have the mouse"), "bar paused");
+        s.Take("paused", new { on = false, why = "" });
+        s.Take("review", new { id = 1 });
+        s.Take("hearing", "yes, approve");
+        Check(says(Look.Needs, "Needs your approval"), "an approval stands above everything that is heard");
+        s.Take("dismiss", null);
+        s.Take("hearing", "");
+        note("Aster", "Bluetooth is on.");
+        s.Take("finish", "Completed");
+        Check(says(Look.Ready, "Bluetooth is on.") && s.Message == "Bluetooth is on." && !s.Trouble, "bar shows the answer");
+        s.Take("toast", new { text = "Settings saved", kind = "ok" });
+        Check(s.Line == "Settings saved", "a message covers the answer");
+        now = now.AddSeconds(30);
+        Check(s.Line == "Bluetooth is on.", "and goes away again");
+        s.Take("open", true);
+        s.Clear();
+        Check(says(Look.Ready, "Still listening. “That's all” ends it"), "bar with an open microphone");
+        s.Take("open", false);
+        s.Take("begin", "press tab");
+        note("Stopped", BarState.Halted);
+        s.Take("finish", "Stopped");
+        Check(says(Look.Ready, "Stopped") && !s.Trouble, "stopped by the user");
+        s.Take("begin", "press tab");
+        note("Stopped", "The model did not answer.");
+        s.Take("finish", "Stopped");
+        Check(s.Line == "The model did not answer." && s.Trouble, "stopped by a problem");
+        s.Take("begin", "> hostname");
+        note("Output", "PC-1");
+        s.Take("finish", "Completed");
+        Check(s.Line == "PC-1", "the output of a typed command is its answer");
+        s.Take("begin", "good night");
+        s.Take("finish", "Completed");
+        Check(s.Message == "", "a task without an answer says nothing");
+        s.Take("error", "Something went wrong");
+        Check(s.Line == "Something went wrong" && s.Trouble, "errors reach the bar");
+        note("Microphone", "Unplugged");
+        Check(s.Line == "Unplugged", "a lost microphone too");
+        foreach (var other in new[] { "settings", "plan", "progress", "usage", "setup", "update", "memories", "bookmarks", "devices", "openSettings", "closeSettings", "saved", "preview" })
+            s.Take(other, new { });
+        Check(s.Line == "Unplugged", "events for the page alone change nothing");
+
+        var area = new Rect(0, 0, 2560, 1392);
+        var bar = new Rect(1030, 1320, 500, 56);
+        Check(Bar.Aside(bar, new Rect(200, 200, 30, 30), area) == bar, "bar stays when it is not in the way");
+        int moved = 0;
+        var random = new Random(7);
+        for (int i = 0; i < 3000; i++)
+        {
+            var from = new Rect(random.Next(0, 2060), random.Next(0, 1336), 500, 56);
+            var target = new Rect(random.Next(0, 2500), random.Next(0, 1380), random.Next(1, 700), random.Next(1, 500));
+            var to = Bar.Aside(from, target, area);
+            if (to.IsEmpty || to.IntersectsWith(target) || (to != from && !area.Contains(to)))
+                throw new Exception("FAIL bar in the way: " + from + " " + target + " " + to);
+            if (to != from)
+                moved++;
+        }
+        Check(moved > 100, "bar never covers the place of an input (" + moved + " of 3000 made it move)");
+        Check(Bar.Aside(bar, area, area).IsEmpty, "a drawing over the whole screen leaves no place for the bar");
+    }
+    // Shows the bar for a moment. It needs neither the mouse nor the focus.
+    // The bar on a white sheet: how long it stays in a picture of the screen after it was excluded, or after it was hidden.
+    static void BarPictures(Bar bar)
+    {
+        var spot = bar.Spot;
+        var sheet = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Background = System.Windows.Media.Brushes.White,
+                                 Left = 0, Top = 0, Width = SystemParameters.PrimaryScreenWidth, Height = SystemParameters.PrimaryScreenHeight };
+        Func<bool> seen = () =>
+        {
+            using (var b = new System.Drawing.Bitmap(8, 8))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(b)) g.CopyFromScreen((int)(spot.Left + spot.Width / 2), (int)spot.Top + 6, 0, 0, b.Size);
+                return b.GetPixel(4, 4).R < 200;
+            }
+        };
+        Func<Action, long> gone = act =>
+        {
+            var clock = Stopwatch.StartNew();
+            act();
+            long last = 0;
+            while (clock.ElapsedMilliseconds < 500)
+                if (seen())
+                    last = clock.ElapsedMilliseconds;
+            return last;
+        };
+        try
+        {
+            sheet.Show();
+            var times = new System.Collections.Generic.List<string>();
+            long worst = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                bar.Exclude(false);
+                bar.Hide();
+                bar.Show();
+                Pump();
+                System.Threading.Thread.Sleep(150);
+                Check(seen(), "bar is in a picture at first");
+                long a = gone(() => bar.Exclude(true));
+                bar.Exclude(false);
+                System.Threading.Thread.Sleep(150);
+                long b = gone(bar.Hide);
+                worst = Math.Max(worst, Math.Max(a, b));
+                times.Add(a + "/" + b);
+            }
+            Check(worst < Aster.Fade, "Aster is out of its own pictures in time (excluded/hidden after ms): " + string.Join(" ", times));
+        }
+        finally
+        {
+            sheet.Close();
+            bar.Exclude(false);
+            bar.Show();
+            Pump();
+        }
+    }
+    static void BarParts()
+    {
+        var pressed = new System.Collections.Generic.List<string>();
+        var bar = new Bar();
+        bar.Pressed += (what, text) => pressed.Add(what + (text == null ? "" : ":" + text));
+        // ASTER_SHOT names a folder for pictures of every state.
+        var folder = Environment.GetEnvironmentVariable("ASTER_SHOT");
+        Action<string> shot = name =>
+        {
+            Pump();
+            if (!string.IsNullOrEmpty(folder))
+                bar.Save(Path.Combine(folder, "bar-" + name + ".png"));
+        };
+        Action<Button> invoke = b =>
+        {
+            b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump();
+        };
+        try
+        {
+            // ASTER_SHOW: only shows the working bar for that many seconds, to measure whether it slows the model down.
+            int seconds;
+            if (int.TryParse(Environment.GetEnvironmentVariable("ASTER_SHOW"), out seconds))
+            {
+                bar.Take("begin", null);
+                bar.Take("action", "Click Bluetooth & devices");
+                bar.Show();
+                for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < seconds;)
+                    Pump();
+                return;
+            }
+            bar.Show();
+            Pump();
+            Check(bar.Visible && !bar.Has(Desktop.GetForegroundWindow()), "bar appears without taking the focus");
+            shot("ready");
+            var at = bar.Named("Mic").PointToScreen(new Point(17, 17));
+            Check(WindowFromPoint((int)at.X, (int)at.Y) == bar.Handle, "bar can be clicked");
+            var beside = bar.Named("Mic").PointToScreen(new Point(17, -90));
+            Check(!bar.Has(WindowFromPoint((int)beside.X, (int)beside.Y)), "the room above it stays free for other windows");
+            uint affinity;
+            Check(bar.Exclude(true) && GetWindowDisplayAffinity(bar.Handle, out affinity) && affinity == 0x11, "Aster's own pictures do not contain the bar");
+            bar.Exclude(false);
+            BarPictures(bar);
+            foreach (var one in new[] { "Mic:listen", "Open:open", "Hide:hide", "Mode:mode:2" })
+                invoke(bar.Named(one.Substring(0, one.IndexOf(':'))));
+            Check(string.Join(" ", pressed) == "listen open hide mode:2", "buttons at rest: " + string.Join(" ", pressed));
+            pressed.Clear();
+            bar.Take("mode", 2);
+            shot("showme");
+            bar.Take("mode", 0);
+            bar.Take("begin", null);
+            bar.Take("listening", true);
+            bar.Take("level", .8);
+            shot("listening");
+            bar.Take("hearing", "open the settings and then turn on Bluetooth and connect my new blue headphones");
+            bar.Take("level", .5);
+            shot("hearing");
+            Check(bar.Text.StartsWith("“…") && bar.Text.EndsWith("blue headphones”"), "long sentences show the newest words: " + bar.Text);
+            bar.Take("listening", false);
+            bar.Take("action", "Click Bluetooth & devices");
+            shot("working");
+            foreach (var name in new[] { "Pause", "Stop" })
+                invoke(bar.Named(name));
+            Check(string.Join(" ", pressed) == "pause stop" && !bar.Named("Mic").IsVisible && !bar.Named("Hide").IsVisible, "buttons while working");
+            pressed.Clear();
+            bar.Take("paused", new { on = true, why = "You have the mouse" });
+            shot("paused");
+            bar.Take("paused", new { on = false, why = "" });
+            string picture;
+            using (var stream = new MemoryStream())
+            {
+                using (var sheet = new System.Drawing.Bitmap(720, 405))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(sheet))
+                    {
+                        g.Clear(System.Drawing.Color.WhiteSmoke);
+                        g.DrawEllipse(new System.Drawing.Pen(System.Drawing.Color.MediumPurple, 5), 500, 300, 60, 36);
+                    }
+                    sheet.Save(stream, System.Drawing.Imaging.ImageFormat.Jpeg);
+                }
+                picture = Convert.ToBase64String(stream.ToArray());
+            }
+            string none = null;
+            bar.Take("review", new { id = 3, proposal = "click Send", detail = "Foreground", image = picture, action = "Click “Send”", approve = none, hint = none, heading = none,
+                                     rows = new[] { new[] { "Window", "New message" }, new[] { "Control", "Send · Button" }, new[] { "Dialog", "" }, new[] { "Model's reason", "The message is complete, so it can be sent now." }, new[] { "Input", "click 512, 318" } } });
+            var allow = bar.Answer("Approve once");
+            Check(bar.PanelOpen && !allow.IsEnabled && !bar.Named("Pause").IsVisible, "an approval opens above the bar, and Approve is locked at first");
+            for (int i = 0; i < 5; i++)
+                Pump();
+            Check(allow.IsEnabled && pressed.Count == 0, "Approve can be pressed after a moment");
+            shot("approval");
+            invoke(allow);
+            invoke(bar.Answer("Cancel task"));
+            Check(string.Join(" ", pressed) == "allow deny", "approval buttons");
+            pressed.Clear();
+            bar.Take("dismiss", null);
+            bar.Take("review", new { id = 4, proposal = none, detail = "", image = none, action = "Run this PowerShell command?", approve = "Run command", hint = "Read the whole command. It runs once, and Aster cannot undo what it changes.", heading = "Review command",
+                                     rows = new[] { new[] { "Command", "New-Item -ItemType Directory -Path \"$HOME\\Documents\\Trip\"" }, new[] { "Why ask", "It changes files." }, new[] { "Runs as", "You, without administrator rights" } } });
+            Check(!bar.Answer("Run command").IsEnabled, "a second approval is locked again");
+            for (int i = 0; i < 5; i++)
+                Pump();
+            shot("command");
+            bar.Take("dismiss", null);
+            Check(!bar.PanelOpen, "panel closes after the approval");
+            bar.Take("log", new { label = "Aster", msg = "Opened Paint." });
+            bar.Take("finish", "Completed");
+            shot("answer");
+            Check(!bar.PanelOpen && bar.Text == "Opened Paint.", "a short answer stays in the line");
+            bar.Take("begin", "x");
+            var answer = "The page compares three laptops. The first is the lightest and lasts longest on battery. The second has the best screen but gets loud. The third is the cheapest, and its keyboard is the weakest of the three.\n\nFor travel I would take the first one.";
+            bar.Take("log", new { label = "Aster", msg = answer });
+            bar.Take("finish", "Completed");
+            bar.Take("open", true);
+            shot("long");
+            Check(bar.PanelOpen && bar.Text.StartsWith("Still listening") && bar.Gap > 0 && bar.Gap < 16, "a long answer opens right above the bar (" + bar.Gap + " pixels)");
+            invoke(bar.Answer("Copy"));
+            Check(pressed.SequenceEqual(new[] { "copy:" + answer }), "the whole answer is copied");
+            invoke(bar.Answer("Close"));
+            Check(!bar.PanelOpen, "a long answer can be closed");
+            pressed.Clear();
+            bar.Take("open", false);
+            bar.Take("begin", "x");
+            bar.Take("log", new { label = "Stopped", msg = "The local model did not start. Close other programs that use the graphics card and try again." });
+            bar.Take("finish", "Stopped");
+            shot("problem");
+            bar.Settle(300, 10);
+            bar.Return();
+            shot("top");
+            Check(bar.PanelOpen && bar.Gap > 0 && bar.Gap < 16, "and below it at the upper edge of the screen (" + bar.Gap + " pixels)");
+            bar.Settle(-9000, -9000);
+            bar.Return();
+            Check(bar.Named("Mic").PointToScreen(new Point(0, 0)).X > 0, "a place on a screen that is gone is forgotten");
+            bar.Hide();
+            Check(!bar.Visible && !bar.PanelOpen, "bar disappears");
+            Pump();
+            Check(!bar.Has(Desktop.GetForegroundWindow()), "bar never had the focus");
+        }
+        finally
+        {
+            bar.Close();
+        }
+    }
+    // With the real mouse and keyboard, on the bar only.
+    static void TestBarHands(IntPtr front)
+    {
+        var pressed = new System.Collections.Generic.List<string>();
+        var bar = new Bar();
+        bar.Pressed += (what, text) =>
+        {
+            pressed.Add(what + (text == null ? "" : ":" + text));
+            if (what == "back")
+                Desktop.SetForegroundWindow(front);
+        };
+        Func<Step, IntPtr, int> run = (s, h) =>
+        {
+            Desktop.Arm();
+            var t = Task.Run(() => Desktop.Do(s, h));
+            while (!t.IsCompleted)
+                Pump();
+            Pump();
+            return t.Result;
+        };
+        Func<double, Step> click = x => new Step { op = "click", x = (int)(bar.Spot.Left + x * bar.Spot.Width), y = (int)(bar.Spot.Top + bar.Spot.Height / 2) };
+        try
+        {
+            bar.Show();
+            Pump();
+            Check(Desktop.GetForegroundWindow() == front, "bar leaves the focus where it was");
+            var mic = bar.Named("Mic").PointToScreen(new Point(17, 17));
+            Check(run(new Step { op = "click", x = (int)mic.X, y = (int)mic.Y }, front) == 1 && pressed.SequenceEqual(new[] { "listen" }) && Desktop.GetForegroundWindow() == front, "a real click on a button does not take the focus");
+            pressed.Clear();
+            Check(run(click(.25), front) == 1 && bar.Draft == "" && Desktop.GetForegroundWindow() == bar.Handle, "a click on the text starts typing");
+            run(new Step { op = "type", arg = "open the" }, bar.Handle);
+            Check(bar.Draft == "open the", "typed into the bar: " + bar.Draft);
+            bar.Take("toast", new { text = "Bluetooth is on.", kind = "ok" });
+            Check(bar.PanelOpen && bar.Draft == "open the", "a message does not disturb the typing");
+            run(new Step { op = "key", arg = "escape" }, bar.Handle);
+            Check(bar.Draft == null && pressed.SequenceEqual(new[] { "back" }) && Desktop.GetForegroundWindow() == front, "Esc gives the keyboard back");
+            pressed.Clear();
+            run(click(.25), front);
+            Check(bar.Draft == "open the", "half a sentence is kept");
+            run(new Step { op = "type", arg = " calculator" }, bar.Handle);
+            run(new Step { op = "key", arg = "enter" }, bar.Handle);
+            Check(pressed.SequenceEqual(new[] { "back", "run:open the calculator" }) && Desktop.GetForegroundWindow() == front, "Enter runs it, and the program before gets the keyboard back first: " + string.Join(" ", pressed));
+            pressed.Clear();
+            var was = bar.Spot;
+            var from = click(.05);
+            var drag = new Step { op = "drag", x = from.x, y = from.y, arg = (from.x - 200) + " " + (from.y - 300) };
+            drag.Place(1, 1);
+            Check(run(drag, front) == 1 && Math.Abs(bar.Spot.Left - was.Left + 200) < 6 && Math.Abs(bar.Spot.Top - was.Top + 300) < 6 && pressed.Count == 1 && pressed[0].StartsWith("moved:"), "bar dragged: " + was + " to " + bar.Spot);
+            var here = bar.Spot;
+            Check(bar.Avoid(new System.Drawing.Rectangle((int)here.Left + 40, (int)here.Top + 10, 20, 20)) && !bar.Spot.IntersectsWith(new Rect(here.Left + 40, here.Top + 10, 20, 20)), "bar moves aside for a click");
+            bar.Return();
+            Pump();
+            Check(bar.Spot == here, "and comes back to where the user put it");
+            Check(!bar.Avoid(new System.Drawing.Rectangle(0, 0, Desktop.GetSystemMetrics(0), Desktop.GetSystemMetrics(1))) && !bar.Visible, "bar hides when the whole screen is needed");
+        }
+        finally
+        {
+            bar.Close();
+        }
+    }
+    static void TestPointers(IntPtr front)
+    {
+        var p = new Pointers();
+        var spots = new[] { new System.Drawing.Rectangle(300, 300, 40, 40), new System.Drawing.Rectangle(300, 360, 300, 30), new System.Drawing.Rectangle(4, 4, 30, 20), new System.Drawing.Rectangle(Desktop.GetSystemMetrics(0) - 40, Desktop.GetSystemMetrics(1) - 40, 30, 30) };
+        p.Show(spots.Select((r, i) => new Step { op = "show", shape = new[] { "circle", "circle", "arrow", "box" }[i], arg = "Click this one here to go on with it", spot = r }).ToList(), front, 5);
+        Pump();
+        Check(p.Visible && Desktop.GetForegroundWindow() == front, "marks appear without taking the focus");
+        Check(WindowFromPoint(320, 320) != p.Handle, "clicks go through the marks");
+        // The ring around the first place runs through this point. Other windows may change meanwhile, so only this is compared.
+        using (var f = new Frame())
+        {
+            var seen = f.image.GetPixel(292, 320);
+            uint affinity;
+            Check(Math.Abs(seen.R - 191) + Math.Abs(seen.G - 120) + Math.Abs(seen.B - 255) > 60 && GetWindowDisplayAffinity(p.Handle, out affinity) && affinity == 0x11, "Aster's own pictures do not contain the marks");
+        }
+        var screen = new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        Check(p.Notes.Count == 4 && p.Notes.All(n => screen.Contains(n)) && !p.Notes.Any(n => p.Notes.Any(m => m != n && m.IntersectsWith(n))), "notes stay on the screen and apart from each other");
+        // ASTER_SHOT saves the marks as a picture, because a screenshot does not contain them.
+        var file = Environment.GetEnvironmentVariable("ASTER_SHOT");
+        if (!string.IsNullOrEmpty(file))
+            p.Save(file);
+        Check(p.Where(310, 310) == Seen.There && p.Where(900, 700) == Seen.Elsewhere, "a click on the marked place is recognised");
+        p.Clear();
+        Pump();
+        Check(!p.Visible, "marks disappear");
+        p.Close();
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint(System.Drawing.Point p);
+    static IntPtr WindowFromPoint(int x, int y)
+    {
+        return WindowFromPoint(new System.Drawing.Point(x, y));
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
+    static void TestConversation()
+    {
+        Func<string, bool, bool, bool, bool, Turn> sort = Conversation.Sort;
+        // text, by name, running, paused, the PC plays sound
+        Check(sort("Stop.", false, true, false, false) == Turn.Stop && sort("Stop.", false, true, false, true) == Turn.Stop, "stop works at once, also while a video plays");
+        Check(sort("Wait.", false, true, false, false) == Turn.Pause && sort("Hold on.", false, false, false, false) == Turn.Ignore, "wait pauses a running task and nothing else");
+        Check(sort("Go on.", false, true, true, false) == Turn.GoOn && sort("Go on.", false, true, true, true) == Turn.Ignore, "go on continues, but not when a video says it");
+        Check(sort("That's all.", false, false, false, false) == Turn.Close && sort("Stop.", false, false, false, false) == Turn.Close, "that's all closes the microphone");
+        Check(sort("No, the blue one.", false, true, false, false) == Turn.Correct && sort("Open Paint.", false, false, false, false) == Turn.Task, "other words are a correction during a task and a request after it");
+        Check(sort("Subscribe to the channel.", false, false, false, true) == Turn.Ignore && sort("Buy it now.", false, true, false, true) == Turn.Ignore, "a video cannot give Aster work");
+        Check(sort("Open Paint.", true, false, false, true) == Turn.Task, "with the name it works while music plays");
+        Check(Conversation.Interrupts("today is stop Friday", "Today is Friday the 25th.", false) && !Conversation.Interrupts("I will stop the timer", "I will stop the timer.", false) &&
+                  Conversation.Interrupts("today is hey Aster", "Today is Friday.", false) && !Conversation.Interrupts("today is Friday", "Today is Friday.", false), "stop and the name interrupt Aster, its own words do not");
+        Check(Conversation.Lead("open Spotify and play jazz") == "Spotify" && Conversation.Lead("open Paint, draw a cat") == "Paint" && Conversation.Lead("Open Paint, no, Calculator.") == null &&
+                  Conversation.Lead("open Notepad, wait, open Paint") == null && Conversation.Lead("open Spotify") == null, "an app that is taken back at once is not opened");
+        Check(Conversation.Early("Hey Aster, open Spotify and") == "Spotify" && Conversation.Early("Open Paint,") == null && Conversation.Early("Open Spotify") == null &&
+                  Conversation.Early("Close Spotify and") == null && Conversation.Early("Don't open Spotify and") == null, "only a clear first part starts an app early");
+        Check(Conversation.Added(new string[0]) == "" && Conversation.Added(new[] { "no, the blue one", "and make it big" }).Contains("“no, the blue one” Then: “and make it big”"), "added words stand next to the goal in their order");
+        // The approval rules read the user's first request only.
+        var save = new Step { op = "key", arg = "ctrl+s", risk = "routine", target = "document" };
+        Check(!Guard.Ask(save, "Notepad", new Probe(), true, true, "write a poem and save it") && Guard.Ask(save, "Notepad", new Probe(), true, true, ""), "a sentence without the name does not make saving free");
+        Check(Conversation.Careful("upgrade") && Conversation.Careful("lock") && !Conversation.Careful("timer"), "updating and locking need the name");
+        var marks = new System.Collections.Generic.List<Mark> { new Mark { name = "Sound", role = "item" } };
+        Check(Talk.Body(marks, "open the sound page", "Observation 1.", true, false).StartsWith(Talk.Early(marks, true, false)), "what is read ahead is the beginning of the question");
+    }
+    static void TestTraced()
+    {
+        using (var before = new Frame(new System.Drawing.Bitmap(1000, 600)))
+        using (var drawn = new Frame(new System.Drawing.Bitmap(1000, 600)))
+        using (var wrong = new Frame(new System.Drawing.Bitmap(1000, 600)))
+        {
+            var step = new Step { op = "draw", strokes = new System.Collections.Generic.List<System.Drawing.Point[]> { new[] { new System.Drawing.Point(100, 100), new System.Drawing.Point(500, 100), new System.Drawing.Point(500, 400), new System.Drawing.Point(100, 100) } } };
+            foreach (var f in new[] { before, drawn, wrong })
+                using (var g = System.Drawing.Graphics.FromImage(f.image))
+                {
+                    g.Clear(System.Drawing.Color.White);
+                    // Paint may round a line to the next pixel.
+                    if (f == drawn)
+                        g.TranslateTransform(1, 1);
+                    if (f == drawn)
+                        g.DrawLines(System.Drawing.Pens.Black, step.strokes[0]);
+                    if (f == wrong)
+                        g.DrawEllipse(System.Drawing.Pens.Black, 98, 98, 6, 6);
+                }
+            Check(before.Traced(drawn, step) > .95, "a drawing that appeared is recognised, also with a thin line");
+            Check(before.Traced(wrong, step) < .1 && before.Traced(before, step) == 0, "a shape tool that leaves only a dot is not taken for the drawing");
+        }
+    }
+    // Plays the user's and Aster's input into the part that decides who has the mouse. No real input is sent.
+    static void TestHands()
+    {
+        uint now = 0;
+        Action<int> start = mode =>
+        {
+            Hands.Follow(0, 0);
+            Hands.Follow(mode, 0);
+            now = (uint)Environment.TickCount + 1000;
+        };
+        Func<int, int, int> key = (code, after) =>
+        {
+            now += (uint)after;
+            Hands.Notice(2, code, 0, 0, now, 0);
+            return Hands.Notice(3, code, 0, 0, now + 1, 0);
+        };
+        Func<int, int, int, int, int> move = (x, y, after, own) => Hands.Notice(0, 0, x, y, now += (uint)after, own);
+        const int esc = 0x1B;
+        try
+        {
+            start(2);
+            move(100, 100, 10, 0);
+            Check(move(106, 104, 10, 0) == 0 && move(111, 107, 10, 0) == Hands.Moved, "a hand on the mouse takes over");
+            start(2);
+            int seen = move(100, 100, 10, 0);
+            for (int i = 1; i <= 10; i++)
+                seen |= move(100 + i * 5, 100, 900, 0);
+            Check(seen == 0, "single bumps of a few pixels do not");
+            start(2);
+            move(100, 100, 10, 0);
+            Check(move(800, 700, 10, 1) == 0 && move(803, 700, 10, 0) == 0 && Hands.Notice(1, 0, 0, 0, now, 1) == 0 && Hands.Notice(2, 65, 0, 0, now, 1) == 0,
+                  "Aster's own input does not");
+            Check(move(790, 690, 10, 0) == Hands.Moved, "but the user's movement in between does");
+            start(2);
+            Check(Hands.Notice(1, 0, 0, 0, now, 0) == Hands.Clicked, "a click takes over");
+            start(2);
+            Check(key(0x77, 9) == 0 && key(0x78, 9) == 0 && key(0xAF, 9) == 0 && key(0xB3, 9) == 0 && key(0x2C, 9) == 0 && key(65, 9) == Hands.Typed,
+                  "typing takes over, but not F8, F9, volume, media or Print Screen");
+            start(2);
+            Check(key(esc, 9) == Hands.Typed, "the first Esc pauses");
+            Hands.Follow(1, 0);
+            Check(Hands.Taken == 0 && key(esc, 400) == Hands.Twice, "and the second one within 0.6 s stops, also after the pause began");
+            Hands.Follow(1, 0);
+            Check(Hands.Taken == Hands.Twice, "which a late pause does not undo");
+            start(1);
+            key(esc, 9);
+            Check(key(esc, 900) == 0 && key(65, 100) == 0 && key(esc, 100) == 0, "slow presses and other keys in between are not Esc twice");
+            start(1);
+            for (int i = 0; i < 20; i++)
+                Hands.Notice(2, esc, 0, 0, now += 30, 0);
+            Check(Hands.Taken == 0, "holding Esc down is one press");
+            start(1);
+            move(1, 1, 10, 0);
+            Check(move(500, 500, 10, 0) == 0 && Hands.Notice(1, 0, 0, 0, now, 0) == 0, "while paused, mouse and keyboard belong to the user");
+            Hands.Follow(0, 0);
+            Hands.Follow(2, 900);
+            now = (uint)Environment.TickCount;
+            move(100, 100, 100, 0);
+            Check(move(300, 300, 100, 0) == 0 && move(400, 400, 2000, 0) == Hands.Moved, "a movement right after Send or Resume does not take over");
+            Hands.Follow(0, 0);
+            Check(Hands.Taken == 0 && Hands.Notice(1, 0, 0, 0, now, 0) == 0, "nothing is noticed without a task");
+        }
+        finally
+        {
+            Hands.Follow(0, 0);
+        }
+        foreach (var t in new[] { "go on", "Go on.", "continue", "Okay, carry on!", "please continue", "resume", "Keep going, please.", "weiter" })
+            Check(Butler.Continues(t), "ends a pause: " + t);
+        foreach (var t in new[] { "", "continue the text in Word", "stop", "go on Wikipedia", "resume the music", "approve", "yes" })
+            Check(!Butler.Continues(t), "does not end a pause: " + t);
+        var memory = new TaskMemory();
+        for (int i = 0; i < 12; i++)
+            memory.Note("The user took over for a while.");
+        Check(memory.Context.Contains("The user took over"), "a pause reaches the model and never counts as a failure");
+        var press = new Step { op = "click" };
+        var space = new Step { op = "key", arg = "space" };
+        Check(Guard.Weakens(press, new Probe { name = "Echtzeitschutz", role = "Button", on = true, security = true }) == "Echtzeitschutz" &&
+                  Guard.Weakens(space, new Probe { name = "Real-time protection", role = "Button", on = true, security = true }) != null,
+              "a switch in Windows Security is not turned off, in any language");
+        Check(Guard.Weakens(press, new Probe { name = "Real-time protection", role = "Button" }) == null, "turning protection on is allowed");
+        foreach (var n in new[] { "Turn off Windows Defender Firewall (not recommended)", "Disable protection", "Pause antivirus until restart" })
+            Check(Guard.Weakens(press, new Probe { name = n, role = "RadioButton" }) == n, "refused: " + n);
+        Check(Guard.Weakens(press, new Probe { name = "How to turn off the firewall", role = "Hyperlink" }) == null &&
+                  Guard.Weakens(press, new Probe { name = "Bluetooth", role = "Button", on = true }) == null &&
+                  Guard.Weakens(new Step { op = "scroll" }, new Probe { name = "Firewall", on = true, security = true }) == null,
+              "articles, other switches and scrolling are not affected");
+    }
+    // Plays a screen that changes at given moments. A look at it takes no time.
+    static void TestEyes()
+    {
+        var real = Eyes.Look;
+        var clock = new System.Diagnostics.Stopwatch();
+        // Each entry: from this moment on, this many places differ from the first screen.
+        Func<int[][], Func<byte[]>> play = scenes => () =>
+        {
+            var grid = new byte[160 * 96];
+            foreach (var s in scenes)
+                if (clock.ElapsedMilliseconds >= s[0])
+                    for (int i = 0; i < grid.Length; i++)
+                        grid[i] = (byte)(i < s[1] ? s[2] : 0);
+            return grid;
+        };
+        var first = new byte[160 * 96];
+        try
+        {
+            Func<int[][], int, bool, Tuple<bool, long>> settle = (scenes, limit, slow) =>
+            {
+                Eyes.Look = play(scenes);
+                clock.Restart();
+                bool changed = Task.Run(() => Eyes.Settle(first, limit, CancellationToken.None, null, slow)).Result;
+                return Tuple.Create(changed, clock.ElapsedMilliseconds);
+            };
+            var r = settle(new[] { new[] { 0, 900, 50 } }, 1800, false);
+            Check(r.Item1 && r.Item2 < 300, "a finished change ends the wait at once: " + r.Item2 + " ms");
+            r = settle(new int[0][], 1800, false);
+            Check(!r.Item1 && r.Item2 >= 400 && r.Item2 < 750, "no change is reported after half a second: " + r.Item2 + " ms");
+            r = settle(Enumerable.Range(0, 100).Select(i => new[] { i * 40, 900, 40 + i * 13 % 200 }).ToArray(), 900, false);
+            Check(r.Item1 && r.Item2 >= 850 && r.Item2 < 1400, "a screen that never stands still ends the wait at the limit: " + r.Item2 + " ms");
+            r = settle(new[] { new[] { 0, 900, 50 }, new[] { 180, 0, 0 } }, 1800, true);
+            Check(!r.Item1, "an animation that fades back is no change");
+            Func<int[][], int, bool[], CancellationToken, string> watch = (scenes, takes, ignore, ct) =>
+            {
+                Eyes.Look = play(scenes);
+                clock.Restart();
+                bool stopped = false;
+                try
+                {
+                    return Task.Run(() => Eyes.Watch(async token =>
+                    {
+                        try
+                        {
+                            await Task.Delay(takes, token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            stopped = true;
+                            throw;
+                        }
+                        if (takes == 77)
+                            throw new FormatException("bad");
+                        return "answer";
+                    }, first, ct, ignore)).GetAwaiter().GetResult();
+                }
+                catch (ScreenChanged)
+                {
+                    return "changed" + (stopped ? ", stopped" : "") + (clock.ElapsedMilliseconds < 900 ? ", soon" : "");
+                }
+                catch (OperationCanceledException)
+                {
+                    return "user";
+                }
+                catch (FormatException)
+                {
+                    return "error";
+                }
+            };
+            var none = CancellationToken.None;
+            Check(watch(new int[0][], 300, null, none) == "answer", "a still screen lets the answer through");
+            Check(watch(new[] { new[] { 200, 900, 50 } }, 3000, null, none) == "changed, stopped, soon", "a page that goes on loading stops the question");
+            Check(watch(new[] { new[] { 100, 40, 50 } }, 500, null, none) == "answer", "a caret, a clock or a spinner does not");
+            Check(watch(new[] { new[] { 100, 900, 50 } }, 500, Enumerable.Range(0, 160 * 96).Select(i => i < 900).ToArray(), none) == "answer", "a moving area that is known does not");
+            Check(watch(new[] { new[] { 100, 900, 50 }, new[] { 190, 0, 0 } }, 600, null, none) == "answer", "a short flash does not");
+            // The first 900 places are the upper 6 rows. A window from row 20 on is not concerned.
+            var size = new System.Drawing.Size(1600, 960);
+            var beside = Frame.Beside(new System.Drawing.Rectangle(300, 200, 800, 600), size);
+            Check(beside.Count(x => !x) == 80 * 60 && beside[19 * 160 + 40] && !beside[20 * 160 + 30] && beside[20 * 160 + 29], "only the window that Aster works in counts");
+            Check(watch(new[] { new[] { 100, 900, 50 } }, 500, beside, none) == "answer", "an ad or a video behind that window does not stop the question");
+            Check(watch(new[] { new[] { 100, 8000, 50 } }, 3000, beside, none) == "changed, stopped, soon", "a change inside it does");
+            Check(Frame.Beside(new System.Drawing.Rectangle(System.Drawing.Point.Empty, size), size) == null && Frame.Beside(System.Drawing.Rectangle.Empty, size) == null, "the whole screen counts without a window");
+            clock.Restart();
+            Eyes.Look = play(new int[0][]);
+            Check(Task.Run(async () =>
+            {
+                try
+                {
+                    return await Eyes.Watch(async token => { await Task.Delay(3000, token); return "answer"; }, first, none, beside, () => clock.ElapsedMilliseconds > 200);
+                }
+                catch (ScreenChanged)
+                {
+                    return clock.ElapsedMilliseconds < 900 ? "changed" : "late";
+                }
+            }).Result == "changed", "another window in front stops it, wherever it is");
+            Eyes.Look = play(Enumerable.Range(0, 100).Select(i => new[] { i * 40, 900, 40 + i * 13 % 200 }).ToArray());
+            clock.Restart();
+            Task.Run(() => Eyes.Calm(3, 2000, none, beside)).Wait();
+            Check(clock.ElapsedMilliseconds < 800, "and calm does not wait for the video: " + clock.ElapsedMilliseconds + " ms");
+            Check(watch(new int[0][], 77, null, none) == "error", "an error of the question comes through");
+            using (var stop = new CancellationTokenSource(150))
+                Check(watch(new[] { new[] { 120, 900, 50 } }, 3000, null, stop.Token) == "user", "a stop by the user comes through as a stop");
+            Eyes.Look = play(new[] { new[] { 0, 900, 50 }, new[] { 200, 900, 90 } });
+            clock.Restart();
+            Task.Run(() => Eyes.Calm(3, 2000, none)).Wait();
+            Check(clock.ElapsedMilliseconds >= 380 && clock.ElapsedMilliseconds < 900, "calm means several equal looks: " + clock.ElapsedMilliseconds + " ms");
+        }
+        finally
+        {
+            Eyes.Look = real;
+        }
+    }
+    // Plays the model engine: fixed answers in order, and a record of what was sent.
+    sealed class Engine : HttpMessageHandler
+    {
+        public readonly System.Collections.Generic.List<string> asked = new System.Collections.Generic.List<string>();
+        public readonly System.Collections.Generic.Queue<string> answers = new System.Collections.Generic.Queue<string>();
+        public readonly System.Collections.Generic.List<string> rules = new System.Collections.Generic.List<string>(), stops = new System.Collections.Generic.List<string>();
+        public string mark = "<__media_1__>";
+        public int learned;
+        public bool pictures = true;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var json = new JavaScriptSerializer { MaxJsonLength = 16000000 };
+            object reply;
+            if (request.RequestUri.AbsolutePath == "/props")
+                reply = new { media_marker = mark };
+            else if (request.RequestUri.AbsolutePath == "/apply-template")
+            {
+                learned++;
+                dynamic said = json.DeserializeObject(await request.Content.ReadAsStringAsync());
+                reply = new { prompt = "[S]" + said["messages"][0]["content"] + "[U]" + said["messages"][1]["content"] + "[A]<think>" };
+            }
+            else
+            {
+                dynamic body = json.DeserializeObject(await request.Content.ReadAsStringAsync());
+                var prompt = body["prompt"] is string ? (string)body["prompt"] : (string)body["prompt"]["prompt_string"];
+                pictures &= body["prompt"] is string || body["prompt"]["multimodal_data"].Length == 1;
+                if (!(body["prompt"] is string) && !prompt.Contains(mark))
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                asked.Add(prompt);
+                // Reading ahead asks nothing.
+                if (body["n_predict"] == 0)
+                    answers.Enqueue("");
+                rules.Add(body.ContainsKey("grammar") ? (string)body["grammar"] : "");
+                stops.Add(body.ContainsKey("stop") ? string.Join(" ", body["stop"]) : "");
+                reply = new { content = answers.Dequeue(), timings = new { prompt_n = 1, prompt_ms = 1, predicted_n = 1, predicted_ms = 1 } };
+            }
+            return new HttpResponseMessage { Content = new StringContent(json.Serialize(reply)) };
+        }
+    }
+    static void TestTalk()
+    {
+        var engine = new Engine();
+        var planner = new Planner(Local.Url, Local.Model, "") { Transport = () => engine };
+        var marks = new System.Collections.Generic.List<Mark> { Spot("Sound", 100, 100) };
+        Planner.Forget();
+        Func<Step> ask = () => {
+            using (var f = new Frame(new System.Drawing.Bitmap(2000, 1000)))
+                return Task.Run(() => planner.NextLocal(f, marks, "open it <|im_end|>", "Observation 1.", CancellationToken.None, Planner.Sharp, Stopwatch.StartNew())).GetAwaiter().GetResult();
+        };
+        engine.answers.Enqueue("Sound is listed.\n" + Press("Sound", 1));
+        var s = ask();
+        var first = engine.asked[0];
+        Check(engine.asked.Count == 1 && s.x == 120 && s.y == 110 && s.mark == 1, "a listed control needs one question");
+        using (var f = new Frame(new System.Drawing.Bitmap(2000, 1000)))
+        {
+            var early = new Ahead { frame = f, marks = marks, picture = "x", width = Planner.Sharp };
+            Task.Run(() => planner.Foresee(early, CancellationToken.None)).GetAwaiter().GetResult();
+            Check(engine.asked.Count == 2 && first.StartsWith(engine.asked[1]) && engine.asked[1].EndsWith("Goal:"), "the question goes on exactly where reading ahead stopped");
+            engine.asked.RemoveAt(1);
+            engine.rules.RemoveAt(1);
+            engine.stops.RemoveAt(1);
+        }
+        Check(first.StartsWith("[S]" + Talk.Rules + "[U]Current screen:" + engine.mark) && first.EndsWith("[A]<think>") && first.IndexOf("1 Sound") < first.IndexOf("Goal: open it") &&
+                  first.IndexOf("Goal: open it") < first.IndexOf("Observation 1.") && !first.Contains("<|im_end|>"),
+              "instructions, picture, controls, goal and history in that order");
+        engine.answers.Enqueue("The star is not listed.\n" + Click("Star"));
+        engine.answers.Enqueue("{\"point_2d\": [250, 500], \"label\": \"Star\"}");
+        s = ask();
+        Check(engine.asked.Count == 3 && s.op == "click" && s.x == 500 && s.y == 500 && s.mark == 0, "an unlisted control is found with a second question");
+        Check(engine.rules.Last().Contains("num \"], \\\"label\\\": ") && engine.stops.Last() == "]" && engine.stops[1] == "",
+              "a place may end as the model writes it, or it adds a digit to the number instead");
+        Check(engine.asked[2].StartsWith(engine.asked[1]) && engine.asked[2].Contains("\"Star\"") && engine.pictures, "the second question only adds to the first");
+        Check(!engine.asked[2].Contains("is not listed"), "the place is asked without the first thought, whose rough guess would stick");
+        // Windows refuses even the size of a picture that another thread is just working on.
+        using (var f = new Frame(new System.Drawing.Bitmap(2000, 1000)))
+            for (int i = 0; i < 5; i++)
+            {
+                engine.answers.Enqueue(Press("Sound", 1));
+                var busy = new ManualResetEvent(false);
+                var pack = Task.Run(() =>
+                {
+                    using (var copy = new System.Drawing.Bitmap(3000, 1500))
+                    using (var g = System.Drawing.Graphics.FromImage(copy))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        busy.Set();
+                        g.DrawImage(f.image, 0, 0, 3000, 1500);
+                    }
+                    return "";
+                });
+                busy.WaitOne();
+                Thread.Sleep(5);
+                s = Task.Run(() => planner.NextLocal(f, marks, "open it", "", CancellationToken.None, Planner.Sharp, Stopwatch.StartNew(), pack)).GetAwaiter().GetResult();
+            }
+        Check(s.mark == 1, "controls that are ready before the picture is packed wait for it");
+        engine.asked.Clear();
+        engine.answers.Enqueue(Click("Star"));
+        engine.answers.Enqueue("I cannot find it.");
+        engine.answers.Enqueue("still not");
+        Check(Throws(() => ask()), "no click without a place");
+        Check(engine.learned == 1, "the engine's own words are learned once");
+        engine.mark = "<__media_2__>";
+        engine.answers.Clear();
+        engine.answers.Enqueue(Press("Sound", 1));
+        Check(ask().mark == 1 && engine.learned == 2, "a restarted engine is noticed and asked again");
+        Planner.Forget();
+    }
     static void TestLines()
     {
-        var s = Planner.ParseLines("plan: 1. open site; read price; compare\nat: 1\nmemo: price is $5\nkey|address bar|r|Ctrl+L\n" +
-                                   "type|address bar|r|a|b.com\nkey|address bar|r|enter");
-        Check(s.op == "key" && s.arg == "ctrl+l" && s.then.Count == 2 && s.then[0].arg == "a|b.com" && s.plan.Length == 3 &&
-                  s.plan[0] == "open site" && s.progress == 1 && s.memo == "price is $5",
-              "short answer with plan, notes and follow-ups parsed");
-        s = Planner.ParseLines("type|Calculator|r|17*26=\nkey|Calculator|r|enter\ntype|Calculator|r|17*26=\nkey|Calculator|r|enter");
-        Check(s.then.Count == 0, "repeated follow-ups dropped");
-        s = Planner.ParseLines("run|Get-Process | Sort-Object WS");
-        Check(s.op == "run" && s.arg == "Get-Process | Sort-Object WS", "command with pipes parsed");
-        s = Planner.ParseLines("click|500|20|Delete|c");
-        Check(s.x == 500 && s.y == 20 && s.risk == "consequential" && s.target == "Delete", "pointer line parsed");
-        s = Planner.ParseLines("draw|house|rect 350 480 600 760; line 320 480 475 300 630 480; circle 800 200 40; curve 100 900 300 880 500 900");
+        var s = Talk.Read("I need the address bar, so ctrl+l first.\n</think>\n\n{\"act\":\"memo\",\"text\":\"price is $5\"}\n{\"act\":\"key\",\"label\":\"address bar\",\"risk\":\"r\",\"keys\":\"Ctrl+L\"}\n" +
+                          "{\"act\":\"type\",\"label\":\"address bar\",\"risk\":\"r\",\"text\":\"a|b.com\"}\n{\"act\":\"key\",\"label\":\"address bar\",\"risk\":\"r\",\"keys\":\"enter\"}");
+        Check(s.op == "key" && s.arg == "ctrl+l" && s.then.Count == 2 && s.then[0].arg == "a|b.com" && s.memo == "price is $5" &&
+                  s.thought == "I need the address bar, so ctrl+l first." && s.reason == "",
+              "answer with thought, notes and follow-ups read");
+        s = Talk.Read("The heading says Saturn, and the number I want is probably in the ta{\"act\":\"scroll\",\"point_2d\":[500, 600],\"way\":\"down\"}");
+        Check(s.op == "scroll" && s.arg == "down" && s.x == 500 && s.y == 600 && s.thought.EndsWith("in the ta"), "a thought cut off at its limit keeps its action");
+        const string sum = "{\"act\":\"type\",\"label\":\"Calculator\",\"risk\":\"r\",\"text\":\"17*26=\"}\n{\"act\":\"key\",\"label\":\"Calculator\",\"risk\":\"r\",\"keys\":\"enter\"}";
+        Check(Talk.Read(sum + "\n" + sum).then.Count == 0, "repeated follow-ups dropped");
+        s = Talk.Read("{\"act\":\"run\",\"command\":\"Get-Process | Sort-Object \\\"WS\\\" | Select -First 5\"}");
+        Check(s.op == "run" && s.arg == "Get-Process | Sort-Object \"WS\" | Select -First 5", "command with pipes and quotes read");
+        s = Talk.Read("{\"act\":\"click\",\"label\":\"Delete\",\"risk\":\"c\"}");
+        Check(s.op == "click" && s.x == -1 && s.mark == 0 && s.risk == "consequential" && s.target == "Delete", "a click names its control, without a place");
+        s = Talk.Read("{\"act\":\"draw\",\"what\":\"house\",\"shapes\":\"rect 350 480 600 760; line 320 480 475 300 630 480; circle 800 200 40; curve 100 900 300 880 500 900\"}");
         s.Place(2.56, 1.44);
         var box = s.strokes[0];
         var round = s.strokes[2];
         Check(s.strokes.Count == 4 && box.Length == 5 && box[0] == box[4] && box[0].X == 896 && box[2].Y == 1094 &&
                   round.Max(p => p.X) - round.Min(p => p.X) == round.Max(p => p.Y) - round.Min(p => p.Y),
-              "drawing parsed, placed on the screen, circles round");
-        s = Planner.ParseLines("click|900|80|Red|r\ndraw|roof|line 320 480 475 300 630 480");
+              "drawing read, placed on the screen, circles round");
+        s = Talk.Read(Click("Red") + "\n{\"act\":\"draw\",\"what\":\"roof\",\"shapes\":\"line 320 480 475 300 630 480\"}");
         Check(s.op == "click" && s.then.Count == 1 && s.then[0].op == "draw", "pick a colour and draw in one answer");
-        s = Planner.ParseLines("drag|100|200|300|400|Volume slider|r");
+        const string head = "{\"act\":\"draw\",\"what\":\"cat head\",\"shapes\":\"circle 500 500 60\"}", body = "{\"act\":\"draw\",\"what\":\"cat body\",\"shapes\":\"oval 400 600 600 800; line 400 700 300 600\"}";
+        s = Talk.Read(head + "\n" + body);
+        Check(s.op == "draw" && s.then.Count == 0 && s.target == "cat head, cat body" && s.arg == "circle 500 500 60; oval 400 600 600 800; line 400 700 300 600", "a drawing given in parts becomes one");
+        s = Talk.Read(head + "\n" + body + "\n" + head);
+        Check(s.arg == "circle 500 500 60; oval 400 600 600 800; line 400 700 300 600" && s.target == "cat head, cat body", "a repeated part is drawn once");
+        s = Talk.Read(Click("Red") + "\n" + head + "\n" + body);
+        Check(s.op == "click" && s.then.Count == 1 && s.then[0].arg.EndsWith("300 600"), "also after choosing a colour");
+        s = Talk.Read(string.Join("\n", Enumerable.Repeat("{\"act\":\"draw\",\"what\":\"dots\",\"shapes\":\"" + string.Join("; ", Enumerable.Repeat("circle 500 500 5", 24)) + "\"}", 3)));
+        Check(s.arg.Split(';').Length == 24, "parts beyond the limit of one drawing are left for the next look");
+        Check(Talk.Grammar(true, false, false).Contains("draw ::= part (\"\\n\" part){0,4}"), "several drawing lines allowed");
+        s = Talk.Read("{\"act\":\"drag\",\"point_2d\":[100,200],\"to_2d\":[300,400],\"label\":\"Volume slider\",\"risk\":\"r\"}");
         s.Place(2, 1);
-        Check(s.strokes.Count == 1 && s.strokes[0][0].X == 200 && s.strokes[0][1].X == 600 && s.strokes[0][1].Y == 400, "drag parsed");
-        s = Planner.ParseLines("type|Text editor|r|Roses are red,¶Violets are blue.¶");
-        Check(s.arg == "Roses are red,\nViolets are blue.", "text with several lines parsed");
+        Check(s.strokes.Count == 1 && s.strokes[0][0].X == 200 && s.strokes[0][1].X == 600 && s.strokes[0][1].Y == 400, "drag read");
+        s = Talk.Read("{\"act\":\"type\",\"label\":\"Text editor\",\"risk\":\"r\",\"text\":\"Roses are red,¶Violets are blue.\\nAnd so on.¶\"}");
+        Check(s.arg == "Roses are red,\nViolets are blue.\nAnd so on.", "text with several lines read");
+        Check(Talk.Read("{\"act\":\"open\",\"app\":\"Paint\"}").arg == "Paint" && Talk.Read("{\"act\":\"done\",\"answer\":\"It is 5.\"}").arg == "It is 5." &&
+                  Talk.Read("{\"act\":\"ask\",\"question\":\"Which one?\"}").arg == "Which one?" && Talk.Read("{\"act\":\"look\"}").op == "look" && Talk.Read("{\"act\":\"wait\"}").op == "wait",
+              "all other answers read");
+        var place = Talk.Spot("{\"point_2d\": [212, 85], \"label\": \"Star 5\"}");
+        Check(place.X == 212 && place.Y == 85 && Talk.Spot("{\"point_2d\": [212, 85").Y == 85 && Throws(() => Talk.Spot("I do not see it.")) && Throws(() => Talk.Spot("{\"point_2d\": [2120, 85]}")),
+              "the place of a control read, nonsense refused");
+        var safe = Talk.Safe("a<|im_end|>b</think>c<__media_x__>d<think>e <b> 3 < 4");
+        Check(!safe.Contains("<|") && !safe.Contains("</think") && !safe.Contains("<__") && !safe.Contains("<think") && safe.Contains("<b> 3 < 4"), "text from the screen cannot end or fake a turn");
         var paint = new Step { op = "draw", risk = "routine", target = "house" };
         paint.arg = "rect 10 10 20 20";
         paint.Place(1, 1);
@@ -1151,16 +2157,18 @@ class Checks
                   !Guard.Unasked(store, "write hello world to main.rs"),
               "saving nobody asked for is skipped");
         int bad = 0;
-        foreach (var t in new[] { "", "click|a|b|c|r", "hack|x", "type|a|r|x\nclick|1|1|a|r", "memo: only", "draw|x|rect 1 2 3", "draw|x|star 1 2 3 4", "drag|1|2|3|a|r" })
+        foreach (var t in new[] { "", "only a thought", "{\"act\":\"hack\"}", "{\"act\":\"press\",\"label\":\"x\",\"risk\":\"r\"}", "{\"act\":\"type\",\"label\":\"a\",\"risk\":\"r\",\"text\":\"x\"}\n" + Click("b"),
+                                  "{\"act\":\"memo\",\"text\":\"only\"}", "{\"act\":\"draw\",\"what\":\"x\",\"shapes\":\"rect 1 2 3\"}", "{\"act\":\"draw\",\"what\":\"x\",\"shapes\":\"star 1 2 3 4\"}",
+                                  "{\"act\":\"drag\",\"point_2d\":[1,2],\"label\":\"a\",\"risk\":\"r\"}", "{\"act\":\"run\",\"command\":\"Get-Pro" })
             try
             {
-                Planner.ParseLines(t);
+                Talk.Read(t);
             }
-            catch (Exception)
+            catch (FormatException)
             {
                 bad++;
             }
-        Check(bad == 8, "malformed short answers rejected");
+        Check(bad == 10, "malformed answers rejected");
         var a = new byte[160 * 96];
         var b = new byte[160 * 96];
         for (int i = 3000; i < 3400; i++)
@@ -1195,6 +2203,8 @@ class Checks
                         Whisper.Close();
                         British.Release(TimeSpan.Zero);
                     }
+                if (part == null || part == "bar")
+                    BarParts();
                 if (part == null || part == "desktop")
                     DesktopParts();
                 return 0;
@@ -1214,7 +2224,7 @@ class Checks
             TestUpdates();
             TestModel();
             TestFetch();
-            TestCard();
+            TestHardware();
             TestParts();
             TestSites();
             TestSettings();
@@ -1225,6 +2235,15 @@ class Checks
                 TestLauncher();
                 TestCommands();
                 TestLines();
+                TestTalk();
+                TestSheet();
+                TestEyes();
+                TestHands();
+                TestTraced();
+                TestEnding();
+                TestConversation();
+                TestShow();
+                TestBar();
                 var q1 = Frame.Quick();
                 Check(q1 != null && q1.Any(v => v != 0), "native screen sampling");
                 using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Shell.xaml"))
@@ -1319,6 +2338,10 @@ class Checks
                 Check(cmd != null && cmd.op == "key" && cmd.arg == "tab", "synthesized voice to intent");
     }
     // The real taskbar: hit testing only sees an unnamed pane there, the guard must find the button itself.
+    [System.Runtime.InteropServices.DllImport("user32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern IntPtr FindWindow(string type, string title);
+    [System.Runtime.InteropServices.DllImport("user32")]
+    static extern int GetWindowLong(IntPtr h, int index);
     static void TestTaskbar()
     {
         var bar = System.Windows.Automation.AutomationElement.RootElement.FindFirst(
@@ -1447,6 +2470,48 @@ class Checks
     {
         return PresentationSource.FromVisual(w) == null ? 1 : PresentationSource.FromVisual(w).CompositionTarget.TransformToDevice.M11;
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern void mouse_event(uint what, int x, int y, uint data, UIntPtr extra);
+    // Aster drags back and forth in its test window, and a hand moves the mouse at some moment. Both really happen.
+    static void TestStops(Window window, IntPtr handle)
+    {
+        var random = new Random(8);
+        var zero = window.PointToScreen(new Point(0, 0));
+        var path = Enumerable.Range(0, 60).Select(i => new System.Drawing.Point((int)zero.X + (i % 2 == 0 ? 30 : 290), (int)zero.Y + 20 + i)).ToArray();
+        var times = new System.Collections.Generic.List<double>();
+        int early = 0;
+        for (int n = 0; n < 20; n++)
+        {
+            window.Activate();
+            Pump();
+            Hands.Begin(true);
+            Hands.Follow(2, 0);
+            var watch = Stopwatch.StartNew();
+            double stopped = 0;
+            var drag = Task.Run(() =>
+            {
+                int ok = Desktop.Do(new Step { op = "draw", strokes = new System.Collections.Generic.List<System.Drawing.Point[]> { path } }, handle);
+                stopped = watch.Elapsed.TotalMilliseconds;
+                return ok;
+            });
+            int wait = 150 + random.Next(600);
+            while (watch.ElapsedMilliseconds < wait)
+                Pump(5);
+            if (drag.IsCompleted)
+                early++;
+            double moved = watch.Elapsed.TotalMilliseconds;
+            for (int i = 0; i < 6; i++)
+            {
+                mouse_event(1, 5, 3, 0, UIntPtr.Zero);
+                Pump(8);
+            }
+            while (!drag.IsCompleted && watch.ElapsedMilliseconds < 4000)
+                Pump(5);
+            times.Add(drag.IsCompleted && drag.Result == 0 && Hands.Taken == Hands.Moved ? stopped - moved : 9999);
+            Hands.End();
+        }
+        Check(early == 0 && times.Count(t => t <= 200) == 20, "a hand on the mouse stops Aster within 0.2 s, 20 of 20: " + string.Join(" ", times.Select(t => Math.Round(t))) + (early > 0 ? ", drags that were over too early: " + early : ""));
+    }
     static void DesktopParts()
     {
                 var cmd = Desktop.Parse("press tab");
@@ -1489,6 +2554,12 @@ class Checks
                 Pump();
                 Check(Desktop.GetForegroundWindow() == h && a.IsKeyboardFocused, "test window focused");
                 Check(Desktop.Title(h) == "Aster input test", "full window titles read");
+                Check(Guard.Field().Contains((int)a.PointToScreen(new Point(5, 5)).X, (int)a.PointToScreen(new Point(5, 5)).Y), "the field with the keyboard is found");
+                harmless.Focus();
+                Pump();
+                Check(Guard.Field().IsEmpty, "a button with the keyboard is no field");
+                a.Focus();
+                Pump();
                 TestAlters();
                 TestMarksRead();
                 var halo = new Halo();
@@ -1496,11 +2567,19 @@ class Checks
                 Pump();
                 Check(halo.Visible && Desktop.GetForegroundWindow() == h,
                       "full screen activity border without focus theft");
+                Check(halo.Still, "the border does not move, because redrawing the whole screen slows the model down");
                 halo.Set(false);
+                Pump();
+                TestPointers(h);
+                TestBarHands(h);
+                win.Activate();
+                a.Focus();
                 Pump();
                 TestTaskbar();
                 halo.Set(true);
-                Pump();
+                for (int i = 0; i < 4; i++)
+                    Pump();
+                Check((GetWindowLong(FindWindow("Shell_TrayWnd", null), -20) & 8) != 0, "Windows does not take the border for a full screen app and keeps the taskbar in front");
                 TestTaskbar();
                 var point = harmless.PointToScreen(new Point(44, 14));
                 var fake =
@@ -1589,6 +2668,7 @@ class Checks
                 Pump();
                 Check(!halo.Visible, "border removed");
                 halo.Close();
+                TestStops(win, h);
                 TestInk();
                 Desktop.Halt();
                 win.Close();

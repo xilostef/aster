@@ -12,10 +12,27 @@ sealed class Part
 // The AI model that looks at the screen.
 sealed class VisionModel
 {
-    // "memory" is the smallest graphics card in MB, measured in docs/model-test.md.
-    public string id;
-    public Part model, vision;
+    // "args" are the engine's settings for this model.
+    public string id, args;
+    // The engine finds the later parts of a model by their names, so they keep the names of their maker.
+    public Part[] parts;
+    public Part vision;
+    // Conversations that the engine keeps at the same time. The second one answers short questions about what the user is
+    // saying, so that the picture need not be read again. It takes about 70 MB.
+    public int lanes = 1;
+    // The smallest graphics card in GB.
     public int memory;
+    // The graphics memory in MB that the model takes with 0, 8, 16 ... expert layers in RAM instead (docs/model-test.md).
+    // One number when the model cannot be split.
+    public int[] card;
+    // The width of an ordinary screenshot. The new model finds much less with 1280, also on small cards.
+    public int width;
+    public Part[] Files
+    {
+        get {
+            return parts.Concat(new[] { vision }).ToArray();
+        }
+    }
     public string Label
     {
         get {
@@ -26,14 +43,27 @@ sealed class VisionModel
 
 static class Catalog
 {
-    const string home = "https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/3221f178a6b842d04f1fb42f1c413534adcc0a6a/";
-    // Smaller models were tried and are not good enough (docs/model-test.md).
+    const string home = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/";
+    // Chosen in December 2026 by comparing answers on saved screens (docs/model-test.md). The second part is a word table
+    // that stays in normal memory. Guessing one word ahead makes writing faster; more is reported to crash this engine.
     public static readonly VisionModel Model = new VisionModel {
-        id = "Qwen3.5-27B", memory = 24000,
-        model = new Part { name = "AI model", size = 16740812704, file = "vision.gguf", url = home + "Qwen3.5-27B-Q4_K_M.gguf",
-                           hash = "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806" },
-        vision = new Part { name = "Screen reading", size = 927607040, file = "mmproj.gguf", url = home + "mmproj-F16.gguf",
-                            hash = "458bc46d8f275866fde5d88c9c554d9d462a6e8e3a028090d9850e17ab6a1217" }
+        id = "Qwen4-35B-A3B", memory = 8, width = 1920, card = new[] { 19000, 16500, 14050, 11560, 8500, 5450 },
+        lanes = 2, args = "-ngl 99 -ot per_layer_token_embd=CPU -b 2048 -ub 2048 -c 16384 --spec-type draft-mtp --spec-draft-n-max 1 --reasoning on --reasoning-effort low",
+        parts = new[] {
+            new Part { name = "AI model", size = 17214963808, file = "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", url = home + "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+                       hash = "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30" },
+            new Part { name = "AI model, part 2", size = 11520258240, file = "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf", url = home + "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+                       hash = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4" }
+        },
+        vision = new Part { name = "Screen reading", size = 899283200, file = "Qwen4-35B-A3B-mmproj-F16.gguf", url = home + "mmproj-F16.gguf",
+                            hash = "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6" }
+    };
+    // The model of Aster 1.4. It is never downloaded any more, but keeps working until the new one is there.
+    public static readonly VisionModel Old = new VisionModel {
+        id = "Qwen3.5-27B", memory = 24, width = 1280, card = new[] { 18000 },
+        args = "-ngl 99 -b 2048 -ub 2048 -c 8192 --reasoning on",
+        parts = new[] { new Part { name = "Old AI model", size = 16740812704, file = "vision.gguf" } },
+        vision = new Part { name = "Old screen reading", size = 927607040, file = "mmproj.gguf" }
     };
     // The Visual C++ files that the engine and the speech parts need. A fresh Windows does not have them, and Microsoft's
     // own installer asks for administrator rights. Each program looks in its own folder first.
@@ -113,7 +143,7 @@ static class Catalog
     public static Part[] All
     {
         get {
-            return engine.Concat(new[] { Model.model, Model.vision }).Concat(voice).ToArray();
+            return engine.Concat(Model.Files).Concat(voice).ToArray();
         }
     }
 }

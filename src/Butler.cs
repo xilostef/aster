@@ -15,7 +15,7 @@ static class Phrases
     const RegexOptions Loose = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     // Whisper spells the name in several ways. The greeting is required, so "Esther called" does not wake Aster.
     static readonly Regex aster = new Regex(
-        @"^\W*(?:hey|hay|hi|hello|okay|ok|yo)\W*(?:aster|astor|asta|astar|astra|asterr|esther|ester|easter|aster's|hester|as\W?ter)\b\W*",
+        @"^\W*(?:ay(?=ast)|(?:hey|hay|hi|hello|okay|ok|yo)\W*)(?:y?aster|astor|y?asta|astar|astra|asterr|esther|ester|easter|aster's|hester|as\W?ter)\b\W*",
         Loose);
     static readonly Regex jarvis = new Regex(
         @"^\W*(?:(?:hey|hay|hi|hello|okay|ok|yo)\W+)?(?:jarvis|jervis|jarvus|jarves|javis|j\.?a\.?r\.?v\.?i\.?s)\b\W*", Loose);
@@ -54,11 +54,20 @@ static class Phrases
         }
         return text.Trim();
     }
+    // The name anywhere in the words, for example in the middle of Aster's own sentence.
+    public static bool Called(string text, bool persona)
+    {
+        string rest;
+        var words = Regex.Matches(text ?? "", @"\S+").Cast<Match>().Select(m => m.Index);
+        return words.Any(i => Match(text.Substring(i), persona, out rest) != Call.None);
+    }
     public static string Shown(bool persona)
     {
         return persona ? "“Jarvis”" : "“Hey Aster”";
     }
 }
+
+enum Guide { None, Where, How }
 
 static class Butler
 {
@@ -75,7 +84,7 @@ static class Butler
         "sentences, from these facts and not from the screen. If the user says that they made you, they are xilostef: " +
         "agree and say so to them, for example: Yes, you made me, xilostef. Do not describe yourself then. No praise, opinions, jokes or guesses about yourself, your maker or engineers. Asked what you think of " +
         "your maker, say you are glad to work with them. If you do not know something, say so.)";
-    const string Engine = " The language model inside you is Qwen3.5-27B by Alibaba's Qwen team, one part that xilostef built Aster around. " +
+    const string Engine = " The language model inside you is Qwen4-35B-A3B by Alibaba's Qwen team, one part that xilostef built Aster around. " +
                           "Say no more about it than was asked.";
     static bool Personal(string text)
     {
@@ -157,6 +166,12 @@ static class Butler
     static extern bool GlobalMemoryStatusEx(ref Memory m);
     [DllImport("kernel32")]
     static extern ulong GetTickCount64();
+    // The RAM that Windows can use, in MB.
+    public static int Ram()
+    {
+        var m = new Memory { length = (uint)Marshal.SizeOf(typeof(Memory)) };
+        return GlobalMemoryStatusEx(ref m) ? (int)(m.total >> 20) : 0;
+    }
     // A spoken health check. Mentions a problem first, otherwise says all is well.
     public static string Status(bool full)
     {
@@ -342,6 +357,29 @@ static class Butler
     {
         return at.ToString("h:mm tt") + (at.Date == now.Date ? "" : at.Date == now.Date.AddDays(1) ? " tomorrow" : " on " + at.ToString("dddd, MMMM d"));
     }
+    // Ends a pause. It never approves anything.
+    public static bool Continues(string text)
+    {
+        return Regex.IsMatch((text ?? "").Trim(), @"^(?i)(?:(?:ok(?:ay)?|alright|yes|now|please|you can)[,.]?\s+)*" +
+                                                      @"(?:go on|go ahead|continue|resume|carry on|keep going|proceed|weiter(?:machen)?|mach weiter|continuez?|contin[uú]a)" +
+                                                      @"(?:,?\s+(?:please|now|aster|bitte))*[\s.!]*$");
+    }
+    // "Where is ..." and "how do I ..." are answered by pointing at the screen. A question about one of the user's own files
+    // is a task: the file has to be found.
+    public static Guide Shows(string text)
+    {
+        text = Regex.Replace((text ?? "").Trim().Replace('\u2019', '\''), @"^(?i)(?:(?:please|now|ok(?:ay)?|so|and|no|nope|wait|sorry|actually|well|um|uh|i mean(?:t)?|i want(?:ed)? to know|rather|then|(?:can|could|would) you(?: please)?)[,.]?\s+)+", "");
+        if (Regex.IsMatch(text, @"(?i)\bmy (?:\w+ ){0,3}(?:files?|documents?|photos?|pictures?|videos?|pdfs?|invoices?|letters?)\b(?! (?:folder|menu|tab|button|page))|\b(?:file|document|photo|picture|video|folder) (?:called|named)\b"))
+            return Guide.None;
+        if (Regex.IsMatch(text, @"^(?i)(?:(?:show|tell) me where|where(?:'s| is| are| do i| can i| would i| should i| to))\b"))
+            return Guide.Where;
+        return Regex.IsMatch(text, @"^(?i)(?:(?:show|tell) me )?how (?:do i|can i|would i|should i|to)\b|^(?i)show me how\b") ? Guide.How : Guide.None;
+    }
+    // After "how do I ...": the user would rather have it done.
+    public static bool Handed(string text)
+    {
+        return Regex.IsMatch(text ?? "", @"^(?i)\W*(?:(?:please|no|ok(?:ay)?|just|then|can|could|you|would)\W+)*(?:do (?:it|that|this)(?: for me| yourself)?|(?:you )?do (?:it|that) (?:for me|yourself|please)|click (?:it|that) for me)(?: please)?\W*$");
+    }
     // Whole-sentence matches only. Anything longer or different goes to the model.
     public static Skill Find(string raw, DateTime? clock = null)
     {
@@ -504,6 +542,28 @@ static class Butler
         int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, IntPtr context);
         [PreserveSig]
         int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+    [Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPeak
+    {
+        [PreserveSig]
+        int GetPeak(out float peak);
+    }
+    // How loud this PC is playing right now, from 0 to 1.
+    public static float Peak()
+    {
+        try
+        {
+            IDevice device;
+            object o;
+            float peak;
+            var id = typeof(IPeak).GUID;
+            return ((IDevices)new DeviceEnumerator()).GetDefaultAudioEndpoint(0, 1, out device) == 0 && device.Activate(ref id, 23, IntPtr.Zero, out o) == 0 && ((IPeak)o).GetPeak(out peak) == 0 ? peak : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
     }
     static IVolume Speakers()
     {

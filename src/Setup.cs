@@ -165,7 +165,8 @@ static class Setup
 
     static bool HasModels(string folder)
     {
-        return File.Exists(Path.Combine(folder, "vision.gguf"));
+        // The model of versions 1.0 to 1.4, or the one of version 2.0.
+        return File.Exists(Path.Combine(folder, "vision.gguf")) || File.Exists(Path.Combine(folder, "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"));
     }
 
     // The model folder: one named next to Setup.exe, one the source copy points to, or one an earlier install used.
@@ -308,6 +309,17 @@ static class Setup
         }
     }
 
+    static string Space(string folder)
+    {
+        try
+        {
+            return "about " + Math.Max(1, Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length) / 1000000000) + " GB";
+        }
+        catch (Exception)
+        {
+            return "its space";
+        }
+    }
     static int Uninstall(string folder)
     {
         if (!File.Exists(Path.Combine(folder, "Aster.exe")))
@@ -315,7 +327,7 @@ static class Setup
         var pointer = Path.Combine(folder, "model-folder.txt");
         var models = File.Exists(pointer) ? File.ReadAllText(pointer).Trim() : "";
         if (!quiet && MessageBox.Show("Remove Aster from " + folder + "?\n\nThe AI model is kept" +
-                                          (models == "" ? "." : " in\n" + models + "\n\nDelete that folder yourself to free about 20 GB."),
+                                          (models == "" ? "." : " in\n" + models + "\n\nDelete that folder yourself to free " + Space(models) + "."),
                                       "Aster setup", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
             return 2;
         if (Running(folder))

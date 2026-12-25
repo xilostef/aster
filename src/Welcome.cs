@@ -32,7 +32,7 @@ sealed class SetupPlan
     }
 }
 
-// The setup screen: checks the graphics card, downloads the AI model and the voice parts, and starts them.
+// The setup screen: checks the graphics card and RAM, downloads the AI model and the voice parts, and starts them.
 // Nothing is downloaded before a click.
 partial class Aster
 {
@@ -41,17 +41,19 @@ partial class Aster
     static readonly string setupFile = Path.Combine(Local.Root, "setup.json");
     [DllImport("kernel32")]
     static extern uint SetThreadExecutionState(uint flags);
-    Card card;
+    Hardware pc;
     bool cardRead;
     string setupState = "hidden", setupError = "", setupPart = "", setupFolder;
+    // Folder with the old model, while Aster asks whether to delete it.
+    string setupOld;
     long setupDone, setupSpeed;
     CancellationTokenSource setupStop;
 
-    internal static string SetupState(bool installed, SetupPlan plan)
+    internal static string SetupState(bool installed, SetupPlan plan, bool outdated = false)
     {
         if (plan != null && plan.started)
             return "paused";
-        return installed || (plan != null && plan.later) ? "hidden" : "choose";
+        return (installed && !outdated) || (plan != null && plan.later) ? "hidden" : "choose";
     }
     static bool Complete(string folder)
     {
@@ -63,10 +65,28 @@ partial class Aster
     {
         return Complete(folder) && !Directory.Exists(Path.Combine(folder, "downloads"));
     }
+    // A folder of an early version, which setup did not make, has everything but the new model.
+    internal static Part[] Parts(string folder)
+    {
+        bool early = !Directory.Exists(Path.Combine(folder, "downloads")) && File.Exists(Path.Combine(folder, "llama-server.exe")) && File.Exists(Path.Combine(folder, Catalog.Old.parts[0].file));
+        return early ? Catalog.Model.Files : Catalog.All;
+    }
+    // Only files with exactly the names and sizes that Aster 1.4 downloaded.
+    internal static string[] OldFiles(string folder)
+    {
+        return Catalog.Old.Files.Select(p => new { path = Path.Combine(folder, p.file), p.size }).Where(p => File.Exists(p.path) && new FileInfo(p.path).Length == p.size).Select(p => p.path).ToArray();
+    }
+    internal static bool DeleteOld(string folder)
+    {
+        var files = OldFiles(folder);
+        foreach (var file in files)
+            File.Delete(file);
+        return files.Length > 0;
+    }
     // A chosen folder that holds other things gets a subfolder, so that hundreds of files do not land between them.
     internal static string SetupFolder(string chosen)
     {
-        return !Directory.Exists(chosen) || !Directory.EnumerateFileSystemEntries(chosen).Any() || File.Exists(Path.Combine(chosen, "vision.gguf")) ||
+        return !Directory.Exists(chosen) || !Directory.EnumerateFileSystemEntries(chosen).Any() || File.Exists(Path.Combine(chosen, "vision.gguf")) || File.Exists(Path.Combine(chosen, Catalog.Model.parts[0].file)) ||
                        (Directory.Exists(Path.Combine(chosen, "downloads")) && Directory.EnumerateFiles(Path.Combine(chosen, "downloads"), "llama.zip*").Any())
                    ? chosen
                    : Path.Combine(chosen, "Aster Models");
@@ -94,7 +114,7 @@ partial class Aster
     }
     string FolderTrouble(out long need, out long free)
     {
-        need = Ready(setupFolder) ? 0 : Fetch.Needed(Catalog.All, setupFolder);
+        need = Ready(setupFolder) ? 0 : Fetch.Needed(Parts(setupFolder), setupFolder);
         free = Free(setupFolder);
         return FolderProblem(setupFolder, need, free);
     }
@@ -105,16 +125,17 @@ partial class Aster
             Emit("setup", new { state = "hidden" });
             return;
         }
-        long need, free, total = Catalog.All.Sum(p => p.size);
+        long need, free, total = Parts(setupFolder).Sum(p => p.size);
         var trouble = FolderTrouble(out need, out free);
         bool busy = setupState == "loading" || setupState == "checking";
         Emit("setup", new {
             state = setupState, model = Catalog.Model.Label, folder = setupFolder, need, free, total, done = setupDone, part = setupPart, speed = setupSpeed,
             left = setupSpeed > 0 ? (total - setupDone) / setupSpeed : -1, error = setupError,
-            checking = !cardRead, card = card == null ? "" : card.name + ", " + Math.Round(card.memory / 1024.0) + " GB",
-            cardProblem = !cardRead ? "" : card == null ? "No NVIDIA graphics card was found. Screen tasks need one with " + Catalog.Model.memory / 1000 + " GB of memory."
-                                                        : card.Problem() ?? "",
-            folderProblem = busy ? "" : trouble ?? ""
+            checking = !cardRead, card = pc == null ? "" : pc.name + ", " + Hardware.Size(pc.memory), ram = Hardware.Size(Butler.Ram()), pace = pc == null || pc.Problem() != null ? "" : pc.Pace,
+            cardProblem = !cardRead ? "" : pc == null ? "No NVIDIA graphics card was found. Screen tasks need one with at least " + Catalog.Model.memory + " GB of memory."
+                                                      : pc.Problem() ?? "",
+            folderProblem = busy ? "" : trouble ?? "", outdated = Local.Outdated,
+            old = setupState == "ready" && setupOld != null ? OldFiles(setupOld).Sum(f => new FileInfo(f).Length) : 0
         });
     }
     // Opens the screen that fits the moment. "asked" is true when the user wants a screen task or pressed Set up.
@@ -126,15 +147,24 @@ partial class Aster
             return;
         }
         var plan = SetupPlan.Load(setupFile);
-        setupFolder = (plan != null ? plan.folder : null) ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aster Models");
-        var state = SetupState(Local.Installed, plan);
-        if (state == "hidden" && asked && !Local.Installed)
+        // The new model goes next to the old one, because the engine and the voice parts are already there.
+        setupFolder = (plan != null ? plan.folder : null) ?? (Local.Outdated && FolderProblem(Local.Folder, 0, 0) == null ? Local.Folder
+                          : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aster Models"));
+        var state = SetupState(Local.Installed, plan, Local.Outdated);
+        if (state == "hidden" && asked && (!Local.Installed || Local.Outdated))
             state = "choose";
         if (state == "hidden")
             return;
+        if (!asked && state == "choose" && Local.Outdated)
+        {
+            // Do not offer a model that this PC cannot run while the current one works.
+            var able = await Task.Run(() => Hardware.Read());
+            if (able == null || able.Problem() != null || setupState != "hidden")
+                return;
+        }
         setupState = state;
         setupError = "";
-        setupDone = Catalog.All.Sum(p => p.size) - Fetch.Needed(Catalog.All, setupFolder);
+        setupDone = Parts(setupFolder).Sum(p => p.size) - Fetch.Needed(Parts(setupFolder), setupFolder);
         SendSetup();
         await ReadCard();
     }
@@ -142,9 +172,9 @@ partial class Aster
     {
         cardRead = false;
         SendSetup();
-        card = await Task.Run(() => Card.Read());
+        pc = await Task.Run(() => Hardware.Read());
         cardRead = true;
-        Diag.Write("Setup", card == null ? "No NVIDIA card" : card.name + " · " + card.memory + " MB · driver " + card.driver);
+        Diag.Write("Setup", pc == null ? "No NVIDIA card" : pc.name + " · " + pc.memory + " MB · " + pc.ram + " MB RAM · driver " + pc.driver);
         SendSetup();
     }
     void ChooseSetupFolder()
@@ -157,7 +187,7 @@ partial class Aster
                 setupFolder = SetupFolder(d.SelectedPath);
                 setupState = "choose";
                 setupError = "";
-                setupDone = Catalog.All.Sum(p => p.size) - Fetch.Needed(Catalog.All, setupFolder);
+                setupDone = Parts(setupFolder).Sum(p => p.size) - Fetch.Needed(Parts(setupFolder), setupFolder);
                 SendSetup();
             }
     }
@@ -169,6 +199,23 @@ partial class Aster
             setupState = "hidden";
         SendSetup();
     }
+    void AnswerOld(bool delete)
+    {
+        var folder = setupOld;
+        setupOld = null;
+        if (delete && folder != null && !Local.Outdated)
+            try
+            {
+                if (DeleteOld(folder))
+                    Diag.Write("Setup", "Old model deleted");
+            }
+            catch (Exception e)
+            {
+                Diag.Error("Setup", e);
+                Emit("error", "The old model could not be deleted. " + e.Message);
+            }
+        SendSetup();
+    }
     void StopSetup()
     {
         if (setupStop != null)
@@ -177,7 +224,7 @@ partial class Aster
     async void RunSetup()
     {
         long need, free;
-        if (setupState == "loading" || setupState == "checking" || setupState == "hidden" || !cardRead || card == null || card.Problem() != null)
+        if (setupState == "loading" || setupState == "checking" || setupState == "hidden" || !cardRead || pc == null || pc.Problem() != null)
         {
             SendSetup();
             return;
@@ -192,6 +239,9 @@ partial class Aster
         }
         var stop = setupStop = new CancellationTokenSource();
         var folder = setupFolder;
+        // The way back until the new model has started once.
+        bool outdated = Local.Outdated;
+        var before = Local.Folder;
         setupState = "loading";
         setupError = "";
         setupSpeed = 0;
@@ -204,11 +254,19 @@ partial class Aster
             new SetupPlan { folder = folder, started = true }.Save(setupFile);
             if (!Ready(folder))
                 await Task.Run(() => FetchAll(folder, stop.Token));
+            // A task may still be running on the old model.
+            while (job != null)
+            {
+                setupPart = "Waiting for your task to finish";
+                SendSetup();
+                await Task.Delay(500, stop.Token);
+            }
+            setupPart = "";
             stop.Token.ThrowIfCancellationRequested();
             setupState = "checking";
             SendSetup();
             Local.Close();
-            Local.UseFolder(folder);
+            Local.Use(folder);
             await Local.Load(stop.Token);
             await Planner.Prime();
             stop.Token.ThrowIfCancellationRequested();
@@ -219,7 +277,8 @@ partial class Aster
             secret = "";
             voices = speech.Voices();
             prefs.vision = true;
-            if (British.Available)
+            // Someone who updates has chosen a voice already.
+            if (British.Available && !outdated)
                 prefs.voice = British.Name;
             Save(prefs);
             File.Delete(setupFile);
@@ -232,6 +291,7 @@ partial class Aster
             resume = backoff = DateTime.MinValue;
             UpdateEar();
             SendPreferences();
+            setupOld = outdated && OldFiles(before).Length > 0 ? before : null;
             setupState = "ready";
             Diag.Write("Setup", "Finished in " + folder);
             if (!ui.IsVisible)
@@ -239,6 +299,11 @@ partial class Aster
         }
         catch (Exception e)
         {
+            if (outdated && !Local.Outdated)
+            {
+                Local.Close();
+                Local.Use(before, true);
+            }
             if (stop.IsCancellationRequested)
                 setupState = "paused";
             else
@@ -261,15 +326,16 @@ partial class Aster
     }
     async Task FetchAll(string folder, CancellationToken ct)
     {
-        long total = Catalog.All.Sum(p => p.size);
+        var parts = Parts(folder);
+        long total = parts.Sum(p => p.size);
         var clock = Stopwatch.StartNew();
         long shown = -1000, markBytes = -1, markTime = 0;
-        foreach (var p in Catalog.All)
+        foreach (var p in parts)
         {
             ct.ThrowIfCancellationRequested();
             // Parts that are already there count from the start.
             var part = p;
-            long done = total - Fetch.Needed(Catalog.All.Where(x => x != part), folder) - p.size;
+            long done = total - Fetch.Needed(parts.Where(x => x != part), folder) - p.size;
             Action<string, long> show = (label, at) =>
             {
                 long now = clock.ElapsedMilliseconds;
